@@ -4,11 +4,12 @@ import { RootState } from "./store";
 const API_URL = "https://sip-splinter-velcro.ngrok-free.dev/api";
 
 export enum OrderDbStatus {
-    PENDING = "PENDING",
-    ACCEPTED_BY_MERCHANT = "ACCEPTED_BY_MERCHANT",
+    PENDING_REVIEW = "PENDING_REVIEW",
+    WAITING_FOR_APPROVAL = "WAITING_FOR_APPROVAL",
+    WAITING_FOR_DRIVER = "WAITING_FOR_DRIVER",
+    WAITING_FOR_MERCHANT = "WAITING_FOR_MERCHANT",
     PREPARING = "PREPARING",
     READY_FOR_PICKUP = "READY_FOR_PICKUP",
-    ASSIGNED_TO_DRIVER = "ASSIGNED_TO_DRIVER",
     IN_DELIVERY = "IN_DELIVERY",
     DELIVERED = "DELIVERED",
     CANCELLED = "CANCELLED"
@@ -242,7 +243,7 @@ export const assignDriverToOrderThunk = createAsyncThunk(
     }
 );
 
-// Keep cancelOrderThunk for backward compatibility but fix it to use the generic endpoint
+// Keep cancelOrderThunk for backward compatibility
 export const cancelOrderThunk = createAsyncThunk(
     "orderState/cancelOrder",
     async ({ orderId, commentaire_refus }: { orderId: string; commentaire_refus?: string }, { rejectWithValue }) => {
@@ -256,6 +257,30 @@ export const cancelOrderThunk = createAsyncThunk(
                 })
             });
             if (!response.ok) throw new Error("Failed to cancel order.");
+            return await response.json();
+        } catch (err: any) {
+            return rejectWithValue(err.message);
+        }
+    }
+);
+
+// 🚫 CLIENT CANCELLATION OVERRIDE THUNK
+// Uses the dedicated /client-cancel endpoint which:
+// 1. Only allows cancellation when status is PENDING_REVIEW (STATE LOCKOUT)
+// 2. Sets cancellationReason to 'Cancelled by Client during review window'
+// 3. Emits Socket.io 'orderRemoved' event for instant UI updates
+export const clientCancelOrderThunk = createAsyncThunk(
+    "orderState/clientCancelOrder",
+    async ({ orderId }: { orderId: string }, { rejectWithValue }) => {
+        try {
+            const response = await fetch(`${API_URL}/orders/${orderId}/client-cancel`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" }
+            });
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({}));
+                throw new Error(errData.error || "Failed to cancel order via client override.");
+            }
             return await response.json();
         } catch (err: any) {
             return rejectWithValue(err.message);
@@ -309,6 +334,24 @@ const orderSlice = createSlice({
     name: "orderState",
     initialState,
     reducers: {
+        setOrders(state, action: PayloadAction<any[]>) {
+            // REAL-TIME ORDER SYNC:
+            // Called by the WebSocket hook when a 'stateUpdate' event is received.
+            // Merges incoming orders into the Redux store, replacing existing orders
+            // with matching IDs and adding new ones. This ensures the merchant dashboard
+            // shows new orders in real-time without needing to poll.
+            const incomingOrders = action.payload;
+            const incomingIds = new Set(incomingOrders.map(o => o._id || o.id));
+            // Remove stale orders that are no longer in the incoming set
+            state.orders = state.orders.filter(o => !incomingIds.has(o.id));
+            // Add incoming orders (they'll be mapped to DeliveryOrder by the thunks)
+            state.orders = [...state.orders, ...incomingOrders];
+        },
+        removeOrder(state, action: PayloadAction<string>) {
+            // Immediately remove an order from the local state by ID
+            // Used by the 'orderRemoved' WebSocket event for instant UI updates
+            state.orders = state.orders.filter(o => o.id !== action.payload);
+        },
         updateOrderStatus(state, action: PayloadAction<{ orderId: string; nextStatus: OrderDbStatus; commentaire_refus?: string }>) {
             const { orderId, nextStatus, commentaire_refus } = action.payload;
             const order = state.orders.find(o => o.id === orderId);
@@ -318,7 +361,6 @@ const orderSlice = createSlice({
                     order.commentaire_refus = commentaire_refus;
                     order.cancellationReason = commentaire_refus;
                 }
-                // Auto-set cancellationReason when status is CANCELLED
                 if (nextStatus === OrderDbStatus.CANCELLED && !order.cancellationReason) {
                     order.cancellationReason = commentaire_refus || "Cancelled";
                 }
@@ -329,7 +371,13 @@ const orderSlice = createSlice({
             const order = state.orders.find(o => o.id === orderId);
             if (order) {
                 order.driverId = driverId;
-                order.status = OrderDbStatus.ASSIGNED_TO_DRIVER;
+                // If currently WAITING_FOR_APPROVAL → WAITING_FOR_MERCHANT
+                // If currently WAITING_FOR_DRIVER → PREPARING
+                if (order.status === OrderDbStatus.WAITING_FOR_APPROVAL) {
+                    order.status = OrderDbStatus.WAITING_FOR_MERCHANT;
+                } else if (order.status === OrderDbStatus.WAITING_FOR_DRIVER) {
+                    order.status = OrderDbStatus.PREPARING;
+                }
             }
         },
         addToCart(state, action: PayloadAction<{
@@ -432,11 +480,8 @@ const orderSlice = createSlice({
             })
             // 🚚 Driver available orders - merge into existing orders
             .addCase(fetchDriverAvailableOrdersThunk.fulfilled, (state, action: PayloadAction<DeliveryOrder[]>) => {
-                // Merge: keep existing orders but update with fresh data from backend
                 const incomingIds = new Set(action.payload.map(o => o.id));
-                // Remove old versions of incoming orders
                 state.orders = state.orders.filter(o => !incomingIds.has(o.id));
-                // Add fresh data
                 state.orders = [...state.orders, ...action.payload];
             })
             // 🚚 Driver claimed orders - merge into existing orders
@@ -449,6 +494,8 @@ const orderSlice = createSlice({
 });
 
 export const {
+    setOrders,
+    removeOrder,
     updateOrderStatus,
     assignDriverToOrder,
     addToCart,

@@ -10,6 +10,17 @@
  * - Minimized top padding before "Store Orders" header
  * - "Push to Super Deals" button on cancelled/failed cards
  * - cancellationReason displayed on cancelled orders
+ * 
+ * STATE MACHINE (Merchant perspective):
+ * PENDING_REVIEW → WAITING_FOR_APPROVAL (merchant reviews)
+ * WAITING_FOR_APPROVAL → WAITING_FOR_DRIVER (merchant accepts, no driver yet)
+ * WAITING_FOR_APPROVAL → WAITING_FOR_MERCHANT (driver accepted first)
+ * WAITING_FOR_MERCHANT → PREPARING (merchant accepts after driver)
+ * WAITING_FOR_DRIVER → PREPARING (driver accepts after merchant)
+ * PREPARING → READY_FOR_PICKUP (merchant marks ready)
+ * READY_FOR_PICKUP → IN_DELIVERY (driver picks up)
+ * IN_DELIVERY → DELIVERED (driver delivers)
+ * Any → CANCELLED
  */
 import { useRouter } from "expo-router";
 import { AlertCircle, ArrowLeft, CheckCircle, Clock, MapPin, MessageCircle, Search, ShoppingBag, XCircle } from "lucide-react-native";
@@ -66,17 +77,19 @@ function PulsingDot({ color }: { color: string }) {
 }
 
 const STATUS_META: Record<string, { label: string; color: string; icon: string }> = {
-  PENDING: { label: "New Order", color: C.amber, icon: "🆕" },
-  ACCEPTED_BY_MERCHANT: { label: "Preparing", color: C.purple, icon: "👨‍🍳" },
+  PENDING_REVIEW: { label: "New Order", color: C.amber, icon: "🆕" },
+  WAITING_FOR_APPROVAL: { label: "Awaiting Review", color: C.amber, icon: "⏳" },
+  WAITING_FOR_DRIVER: { label: "Looking for Driver", color: C.purple, icon: "🛵" },
+  WAITING_FOR_MERCHANT: { label: "Awaiting You", color: C.purple, icon: "👨‍🍳" },
+  PREPARING: { label: "Preparing", color: C.purple, icon: "👨‍🍳" },
   READY_FOR_PICKUP: { label: "Ready for Pickup", color: C.blue, icon: "📦" },
-  ASSIGNED_TO_DRIVER: { label: "Driver Assigned", color: C.emerald, icon: "🛵" },
   IN_DELIVERY: { label: "In Delivery", color: C.emerald, icon: "🚀" },
   DELIVERED: { label: "Delivered", color: C.emerald, icon: "✅" },
   CANCELLED: { label: "Cancelled", color: C.red, icon: "❌" },
 };
 
 // Live statuses that appear in the active feed
-const LIVE_STATUSES = ['PENDING', 'ACCEPTED_BY_MERCHANT', 'READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY'];
+const LIVE_STATUSES = ['PENDING_REVIEW', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER', 'WAITING_FOR_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'];
 // Past statuses for history
 const PAST_STATUSES = ['DELIVERED', 'CANCELLED'];
 
@@ -170,13 +183,13 @@ export default function MerchantOrdersScreen() {
     return () => clearInterval(interval);
   }, [graceTimers]);
 
-  // When live orders change, initialize grace timers for new PENDING orders
+  // When live orders change, initialize grace timers for new PENDING_REVIEW orders
   useEffect(() => {
     const now = Date.now();
     const updated = { ...graceTimers };
     let changed = false;
     liveOrders.forEach((o: DeliveryOrder) => {
-      if (o.status === OrderDbStatus.PENDING && !updated[o.id]) {
+      if (o.status === OrderDbStatus.PENDING_REVIEW && !updated[o.id]) {
         const createdAt = o.createdAt ? new Date(o.createdAt).getTime() : now;
         const expiresAt = createdAt + 60000; // 60 seconds from creation
         if (expiresAt > now) {
@@ -200,14 +213,24 @@ export default function MerchantOrdersScreen() {
 
   const handleAccept = async (orderId: string) => {
     try {
-      await dispatch(updateOrderStatus({ orderId, nextStatus: "ACCEPTED_BY_MERCHANT" as any }) as any);
-      Alert.alert("Accepted ✅", "Order is now being prepared.");
+      // Merchant accepts: PENDING_REVIEW → WAITING_FOR_APPROVAL
+      await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.WAITING_FOR_APPROVAL }) as any);
+      Alert.alert("Accepted ✅", "Order is now being reviewed.");
     } catch { Alert.alert("Error", "Could not accept order."); }
+  };
+
+  const handleApprove = async (orderId: string) => {
+    try {
+      // Merchant approves: WAITING_FOR_APPROVAL → WAITING_FOR_DRIVER
+      // If driver already accepted, backend will auto-skip to PREPARING
+      await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.WAITING_FOR_DRIVER }) as any);
+      Alert.alert("Approved ✅", "Order is now looking for a driver.");
+    } catch { Alert.alert("Error", "Could not approve order."); }
   };
 
   const handleReady = async (orderId: string) => {
     try {
-      await dispatch(updateOrderStatus({ orderId, nextStatus: "READY_FOR_PICKUP" as any }) as any);
+      await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.READY_FOR_PICKUP }) as any);
       Alert.alert("Ready 📦", "Order marked ready for pickup.");
     } catch { Alert.alert("Error", "Could not update order."); }
   };
@@ -223,8 +246,6 @@ export default function MerchantOrdersScreen() {
   };
 
   // ── PUSH TO SUPER DEALS ──────────────────────────────
-  // Wire up an option button on failed cards that takes order items
-  // and makes a prompt network POST request to push them into the Super Deals collection
   const handlePushToSuperDeals = async (order: DeliveryOrder) => {
     if (!merchantStore?.id) {
       Alert.alert("Error", "Store ID not found.");
@@ -239,7 +260,6 @@ export default function MerchantOrdersScreen() {
           text: "Push Deals",
           onPress: async () => {
             try {
-              // POST each item as a deal to the merchant relist endpoint
               for (const item of order.items || []) {
                 const res = await fetch(`${API_URL}/merchants/${merchantStore.id}/relist-deal`, {
                   method: "POST",
@@ -274,7 +294,7 @@ export default function MerchantOrdersScreen() {
     const meta = STATUS_META[status] || { label: status, color: C.muted, icon: "❓" };
     return (
       <View style={[s.statusBadge, { backgroundColor: meta.color + "18" }]}>
-        {status === "PENDING" ? <PulsingDot color={meta.color} /> : <Text style={{ fontSize: 12 }}>{meta.icon}</Text>}
+        {status === "PENDING_REVIEW" ? <PulsingDot color={meta.color} /> : <Text style={{ fontSize: 12 }}>{meta.icon}</Text>}
         <Text style={[s.statusText, { color: meta.color }]}>{meta.label}</Text>
       </View>
     );
@@ -340,7 +360,8 @@ export default function MerchantOrdersScreen() {
       {/* Actions - only for live orders */}
       {activeSection === "live" && (
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-          {order.status === OrderDbStatus.PENDING && (
+          {/* PENDING_REVIEW: Initial review with 60s grace period */}
+          {order.status === OrderDbStatus.PENDING_REVIEW && (
             <>
               {isInGracePeriod(order.id) ? (
                 <>
@@ -374,14 +395,41 @@ export default function MerchantOrdersScreen() {
               )}
             </>
           )}
-          {order.status === OrderDbStatus.ACCEPTED_BY_MERCHANT && (
+          {/* WAITING_FOR_APPROVAL: Merchant needs to approve (move to WAITING_FOR_DRIVER) */}
+          {order.status === OrderDbStatus.WAITING_FOR_APPROVAL && (
+            <>
+              <TouchableOpacity style={s.approveBtn} onPress={() => handleApprove(order.id)}>
+                <CheckCircle size={14} color="#FFF" />
+                <Text style={s.approveText}>Approve Order</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.refuseBtn} onPress={() => setRefusingOrderId(order.id)}>
+                <XCircle size={14} color={C.red} />
+                <Text style={s.refuseText}>Refuse</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          {/* WAITING_FOR_MERCHANT: Driver accepted first, merchant needs to approve */}
+          {order.status === OrderDbStatus.WAITING_FOR_MERCHANT && (
+            <>
+              <TouchableOpacity style={s.approveBtn} onPress={() => handleApprove(order.id)}>
+                <CheckCircle size={14} color="#FFF" />
+                <Text style={s.approveText}>Approve & Start Preparing</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.refuseBtn} onPress={() => setRefusingOrderId(order.id)}>
+                <XCircle size={14} color={C.red} />
+                <Text style={s.refuseText}>Refuse</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          {/* PREPARING: Merchant is preparing, can mark ready */}
+          {order.status === OrderDbStatus.PREPARING && (
             <TouchableOpacity style={s.readyBtn} onPress={() => handleReady(order.id)}>
               <CheckCircle size={14} color="#FFF" />
               <Text style={s.readyText}>Mark Ready</Text>
             </TouchableOpacity>
           )}
           {/* TRI-PARTY CHAT GATEKEEPER: Merchant can only chat with driver when driver is assigned */}
-          {(order.status === "ASSIGNED_TO_DRIVER" || order.status === "IN_DELIVERY" || order.status === "DELIVERED") && (
+          {(order.status === "IN_DELIVERY" || order.status === "DELIVERED") && (
             <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
               <MessageCircle size={14} color="#FFF" />
               <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>
@@ -628,6 +676,8 @@ const s = StyleSheet.create({
   cancellationText: { fontSize: FONT.sm, color: C.red, fontWeight: FONT.weight.semibold, flex: 1 },
   acceptBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.emerald, flex: 1, justifyContent: "center" },
   acceptText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
+  approveBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.blue, flex: 1, justifyContent: "center" },
+  approveText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
   refuseBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.redLight, flex: 1, justifyContent: "center" },
   refuseText: { color: C.red, fontWeight: FONT.weight.bold, fontSize: FONT.sm },
   readyBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.blue, flex: 1, justifyContent: "center" },

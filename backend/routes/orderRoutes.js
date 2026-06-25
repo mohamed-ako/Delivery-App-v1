@@ -2,63 +2,24 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 
-const Order = require('../models/Order'); // Adjust path as necessary
+const Order = require('../models/Order');
 
-router.post('/', async (req, res) => {
-    try {
-        const { merchantId, items, totalAmount, address, deliveryOverride, clientId } = req.body;
-
-        // Map incoming camelCase data to snake_case schema definitions
-        const newOrder = new Order({
-            client_id: clientId,
-            merchant_id: merchantId,
-            items: items.map(item => ({
-                productName: item.productName,
-                quantity: item.quantity,
-                selectedOptions: item.selectedOptions || [],
-                price: item.price
-            })),
-            total_amount: totalAmount,
-            address: address,
-            status: 'PENDING',
-            deliveryOverride: {
-                phoneNumber: deliveryOverride?.phoneNumber,
-                addressText: deliveryOverride?.addressText,
-                latitude: deliveryOverride?.latitude,
-                longitude: deliveryOverride?.longitude
-            },
-            // Fallback default coordinates if not provided in dynamic override
-            location: {
-                type: 'Point',
-                coordinates: deliveryOverride?.longitude && deliveryOverride?.latitude
-                    ? [deliveryOverride.longitude, deliveryOverride.latitude]
-                    : [0, 0]
-            }
-        });
-
-        await newOrder.save();
-
-        // Log the accurate createdAt timestamp for 60-second review enforcement
-        console.log(`🕐 New order ${newOrder._id} created at ${newOrder.createdAt.toISOString()}`);
-
-        // Ensure this global notifier function exists or is properly imported
-        // Broadcast with NEW_ORDER alert trigger for audio-visual sync
-        const notifierChangement = req.app.get('notifierChangement');
-        if (typeof notifierChangement === 'function') {
-            notifierChangement('NEW_ORDER');
-        }
-
-        return res.status(201).json(newOrder);
-    } catch (err) {
-        return res.status(500).json({ error: err.message });
-    }
-});
+// ─── VALID STATUSES ──────────────────────────────────────
+const VALID_STATUSES = [
+    'PENDING_REVIEW',
+    'WAITING_FOR_APPROVAL',
+    'WAITING_FOR_DRIVER',
+    'WAITING_FOR_MERCHANT',
+    'PREPARING',
+    'READY_FOR_PICKUP',
+    'IN_DELIVERY',
+    'DELIVERED',
+    'CANCELLED'
+];
 
 // ─── HELPER: Enrich order with deep-link strings and client profile ───
 const enrichOrderWithDeepLinks = (order) => {
     if (!order) return order;
-
-    // Convert to plain object if it's a Mongoose document
     const obj = order.toObject ? order.toObject() : { ...order };
 
     // Build googleMapsUrl from delivery coordinates
@@ -81,18 +42,59 @@ const enrichOrderWithDeepLinks = (order) => {
     return obj;
 };
 
-// GET active orders for a specific client
-// Populates client's score_fiabilite, firstName, lastName for trust display
-// Returns deep-link strings (googleMapsUrl, dialerUrl) for native navigation
+// ─── CREATE ORDER ────────────────────────────────────────
+router.post('/', async (req, res) => {
+    try {
+        const { merchantId, items, totalAmount, address, deliveryOverride, clientId } = req.body;
+
+        const newOrder = new Order({
+            client_id: clientId,
+            merchant_id: merchantId,
+            items: items.map(item => ({
+                productName: item.productName,
+                quantity: item.quantity,
+                selectedOptions: item.selectedOptions || [],
+                price: item.price
+            })),
+            total_amount: totalAmount,
+            address: address,
+            status: 'PENDING_REVIEW',
+            deliveryOverride: {
+                phoneNumber: deliveryOverride?.phoneNumber,
+                addressText: deliveryOverride?.addressText,
+                latitude: deliveryOverride?.latitude,
+                longitude: deliveryOverride?.longitude
+            },
+            location: {
+                type: 'Point',
+                coordinates: deliveryOverride?.longitude && deliveryOverride?.latitude
+                    ? [deliveryOverride.longitude, deliveryOverride.latitude]
+                    : [0, 0]
+            }
+        });
+
+        await newOrder.save();
+        console.log(`🕐 New order ${newOrder._id} created at ${newOrder.createdAt.toISOString()}`);
+
+        const notifierChangement = req.app.get('notifierChangement');
+        if (typeof notifierChangement === 'function') {
+            notifierChangement('NEW_ORDER');
+        }
+
+        return res.status(201).json(newOrder);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ─── GET CLIENT ORDERS ───────────────────────────────────
 router.get('/client/:clientId', async (req, res) => {
     try {
         const { clientId } = req.params;
-        // Sort by newest created records first
         const orders = await Order.find({ client_id: clientId })
             .populate('client_id', 'firstName lastName nom score_fiabilite profilePhoto')
             .sort({ createdAt: -1 });
 
-        // Enrich each order with deep-link navigation strings
         const enriched = orders.map(o => enrichOrderWithDeepLinks(o));
         return res.status(200).json(enriched);
     } catch (err) {
@@ -100,11 +102,15 @@ router.get('/client/:clientId', async (req, res) => {
     }
 });
 
-// 🚚 GET available orders for drivers (ACCEPTED_BY_MERCHANT or READY_FOR_PICKUP)
+// ─── GET AVAILABLE ORDERS FOR DRIVERS ────────────────────
+// DRIVER FEED QUERY CONSTRAINT:
+// Drivers must ONLY see orders in WAITING_FOR_APPROVAL status.
+// Orders in PENDING_REVIEW are in the 60s client grace window and must NOT be visible.
+// Orders CANCELLED by client must also be excluded.
 router.get('/available', async (req, res) => {
     try {
         const orders = await Order.find({
-            status: { $in: ['ACCEPTED_BY_MERCHANT', 'READY_FOR_PICKUP'] }
+            status: { $in: ['WAITING_FOR_APPROVAL'] }
         }).sort({ createdAt: -1 });
         return res.status(200).json(orders);
     } catch (err) {
@@ -112,13 +118,13 @@ router.get('/available', async (req, res) => {
     }
 });
 
-// 🚚 GET orders claimed by a specific driver
+// ─── GET ORDERS CLAIMED BY A DRIVER ──────────────────────
 router.get('/driver/:driverId', async (req, res) => {
     try {
         const { driverId } = req.params;
         const orders = await Order.find({
             livreur_id: driverId,
-            status: { $in: ['ASSIGNED_TO_DRIVER', 'IN_DELIVERY'] }
+            status: { $in: ['WAITING_FOR_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'] }
         }).sort({ createdAt: -1 });
         return res.status(200).json(orders);
     } catch (err) {
@@ -126,7 +132,7 @@ router.get('/driver/:driverId', async (req, res) => {
     }
 });
 
-// 🚚 PATCH: Assign driver to an order
+// ─── ASSIGN DRIVER TO ORDER ──────────────────────────────
 router.patch('/:orderId/assign-driver', async (req, res) => {
     try {
         const { orderId } = req.params;
@@ -136,52 +142,29 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
             return res.status(400).json({ error: "Driver ID is required." });
         }
 
-        const order = await Order.findByIdAndUpdate(
-            orderId,
-            { livreur_id: driverId, status: 'ASSIGNED_TO_DRIVER' },
-            { returnDocument: 'after' }
-        );
-
+        const order = await Order.findById(orderId);
         if (!order) {
             return res.status(404).json({ error: "Order not found." });
         }
 
-        const notifierChangement = req.app.get('notifierChangement');
-        if (notifierChangement) notifierChangement();
-
-        return res.status(200).json(order);
-    } catch (err) {
-        return res.status(500).json({ error: err.message });
-    }
-});
-
-// PATCH: Update order status (used for cancellation, acceptance, etc.)
-router.patch('/:orderId/status', async (req, res) => {
-    try {
-        const { orderId } = req.params;
-        const { status, commentaire_refus } = req.body;
-
-        if (!status) {
-            return res.status(400).json({ error: "Status is required." });
+        // ── RACE CONDITION HANDLER ──────────────────────
+        // If merchant already accepted → WAITING_FOR_DRIVER → driver accepts → PREPARING
+        // If driver accepts first → WAITING_FOR_MERCHANT
+        let newStatus;
+        if (order.status === 'WAITING_FOR_APPROVAL' || order.status === 'WAITING_FOR_DRIVER') {
+            // Driver accepts first (or merchant already accepted)
+            newStatus = order.status === 'WAITING_FOR_DRIVER' ? 'PREPARING' : 'WAITING_FOR_MERCHANT';
+        } else {
+            return res.status(400).json({
+                error: `Order cannot be assigned in current status: ${order.status}`
+            });
         }
 
-        const validStatuses = ['INITIAL', 'PENDING', 'ACCEPTED_BY_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY', 'DELIVERED', 'CANCELLED'];
-        if (!validStatuses.includes(status)) {
-            return res.status(400).json({ error: `Invalid status: ${status}` });
-        }
+        order.livreur_id = driverId;
+        order.status = newStatus;
+        order.acceptedByDriverAt = new Date();
+        await order.save();
 
-        const updateData = { status };
-        if (commentaire_refus) {
-            updateData.commentaire_refus = commentaire_refus;
-            updateData.date_refus = new Date();
-        }
-
-        const order = await Order.findByIdAndUpdate(orderId, updateData, { returnDocument: 'after' });
-        if (!order) {
-            return res.status(404).json({ error: "Order not found." });
-        }
-
-        // Trigger real-time update with STATUS_CHANGE alert trigger for audio-visual sync
         const notifierChangement = req.app.get('notifierChangement');
         if (notifierChangement) notifierChangement('STATUS_CHANGE');
 
@@ -191,10 +174,142 @@ router.patch('/:orderId/status', async (req, res) => {
     }
 });
 
-// ==========================================
-// 🏪 CLAIM A DEAL (Failed-by-Client Liquidation)
-// Client claims a deal item — increments quantityClaimed
-// ==========================================
+// ─── UPDATE ORDER STATUS ─────────────────────────────────
+router.patch('/:orderId/status', async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { status, commentaire_refus } = req.body;
+
+        if (!status) {
+            return res.status(400).json({ error: "Status is required." });
+        }
+
+        if (!VALID_STATUSES.includes(status)) {
+            return res.status(400).json({ error: `Invalid status: ${status}` });
+        }
+
+        const order = await Order.findById(orderId);
+        if (!order) {
+            return res.status(404).json({ error: "Order not found." });
+        }
+
+        // ── STATE MACHINE VALIDATION ────────────────────
+        const validTransitions = {
+            'PENDING_REVIEW': ['WAITING_FOR_APPROVAL', 'CANCELLED'],
+            'WAITING_FOR_APPROVAL': ['WAITING_FOR_DRIVER', 'WAITING_FOR_MERCHANT', 'CANCELLED'],
+            'WAITING_FOR_DRIVER': ['PREPARING', 'CANCELLED'],
+            'WAITING_FOR_MERCHANT': ['PREPARING', 'CANCELLED'],
+            'PREPARING': ['READY_FOR_PICKUP', 'CANCELLED'],
+            'READY_FOR_PICKUP': ['IN_DELIVERY', 'CANCELLED'],
+            'IN_DELIVERY': ['DELIVERED', 'CANCELLED'],
+            'DELIVERED': [],
+            'CANCELLED': []
+        };
+
+        const allowed = validTransitions[order.status] || [];
+        if (!allowed.includes(status)) {
+            return res.status(400).json({
+                error: `Cannot transition from ${order.status} to ${status}. Allowed: ${allowed.join(', ') || 'none'}`
+            });
+        }
+
+        // ── TIMESTAMP TRACKING ──────────────────────────
+        const timestampFields = {
+            'WAITING_FOR_DRIVER': 'acceptedByMerchantAt',
+            'WAITING_FOR_MERCHANT': 'acceptedByDriverAt',
+            'PREPARING': 'preparingAt',
+            'READY_FOR_PICKUP': 'readyForPickupAt',
+            'IN_DELIVERY': 'inDeliveryAt',
+            'DELIVERED': 'deliveredAt',
+            'CANCELLED': 'cancelledAt'
+        };
+
+        const updateData = { status };
+        if (timestampFields[status]) {
+            updateData[timestampFields[status]] = new Date();
+        }
+
+        if (commentaire_refus) {
+            updateData.commentaire_refus = commentaire_refus;
+            updateData.date_refus = new Date();
+            updateData.cancellationReason = commentaire_refus;
+        }
+
+        // ── MERCHANT ACCEPT (WAITING_FOR_APPROVAL → WAITING_FOR_DRIVER) ──
+        // If merchant accepts and driver already accepted → PREPARING
+        if (status === 'WAITING_FOR_DRIVER' && order.livreur_id) {
+            // Driver already claimed! Skip to PREPARING
+            updateData.status = 'PREPARING';
+            updateData.preparingAt = new Date();
+        }
+
+        // ── DRIVER ACCEPT (WAITING_FOR_APPROVAL → WAITING_FOR_MERCHANT) ──
+        // This is handled in assign-driver endpoint
+
+        Object.assign(order, updateData);
+        await order.save();
+
+        const notifierChangement = req.app.get('notifierChangement');
+        if (notifierChangement) notifierChangement('STATUS_CHANGE');
+
+        return res.status(200).json(order);
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ─── CLIENT CANCELLATION OVERRIDE ────────────────────────
+// CLIENT CANCELLATION OVERRIDE:
+// If an order is canceled while status is 'PENDING_REVIEW' (age < 60 seconds),
+// update status to 'CANCELLED', set cancellationReason to 'Cancelled by Client during review window',
+// and immediately emit a Socket.io event 'orderRemoved' containing the orderId.
+// This ensures the order disappears instantly from all connected clients.
+router.post('/:orderId/client-cancel', async (req, res) => {
+    try {
+        const { orderId } = req.params;
+
+        const order = await Order.findById(orderId);
+        if (!order) {
+            return res.status(404).json({ error: "Order not found." });
+        }
+
+        // STATE LOCKOUT: Only allow cancellation when status is strictly PENDING_REVIEW
+        if (order.status !== 'PENDING_REVIEW') {
+            return res.status(400).json({
+                error: `Cannot cancel order in status: ${order.status}. Only PENDING_REVIEW orders can be cancelled by the client.`
+            });
+        }
+
+        // Mark as cancelled with client-specific reason
+        order.status = 'CANCELLED';
+        order.cancellationReason = 'Cancelled by Client during review window';
+        order.commentaire_refus = 'Cancelled by Client during review window';
+        order.date_refus = new Date();
+        order.cancelledAt = new Date();
+        await order.save();
+
+        // Emit 'orderRemoved' Socket.io event so all connected clients instantly drop this order
+        const io = req.app.get('io');
+        if (io) {
+            io.emit('orderRemoved', { orderId: order._id.toString() });
+            console.log(`📡 Emitted orderRemoved event for order ${order._id}`);
+        }
+
+        // Also trigger standard state update for other changes
+        const notifierChangement = req.app.get('notifierChangement');
+        if (notifierChangement) notifierChangement('STATUS_CHANGE');
+
+        return res.status(200).json({
+            success: true,
+            message: "Order cancelled by client during review window.",
+            order
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ─── CLAIM A DEAL ────────────────────────────────────────
 router.post('/claim-deal/:dealId', async (req, res) => {
     try {
         const { dealId } = req.params;
@@ -211,15 +326,13 @@ router.post('/claim-deal/:dealId', async (req, res) => {
         if (deal.expiresAt < new Date()) return res.status(400).json({ error: "This deal has expired." });
         if (deal.quantityClaimed >= deal.quantity) return res.status(400).json({ error: "This deal is sold out." });
 
-        // Check if client is excluded
-        if (deal.excludedClientIds.some(id => id.toString() === clientId)) {
+        if (deal.excludedClientIds.some((id) => id.toString() === clientId)) {
             return res.status(403).json({ error: "You are not eligible for this deal." });
         }
 
-        // Increment claimed quantity
         deal.quantityClaimed += 1;
         if (deal.quantityClaimed >= deal.quantity) {
-            deal.isActive = false; // Auto-deactivate when sold out
+            deal.isActive = false;
         }
         await deal.save();
 

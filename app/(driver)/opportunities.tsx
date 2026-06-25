@@ -3,8 +3,13 @@
  * Driver Opportunities Screen
  * Live Feed vs Past Trips History with filter tabs
  * Premium design system with fluid animations
+ * 
+ * STATE MACHINE (Driver perspective):
+ * READY_FOR_PICKUP → Driver can claim (assign)
+ * ASSIGNED_TO_DRIVER → Driver marks picked up → IN_DELIVERY
+ * IN_DELIVERY → Driver marks delivered → DELIVERED
+ * Any → CANCELLED
  */
-
 import { useRouter } from "expo-router";
 import { BellRing, Bike, CheckCircle, DollarSign, Landmark, MapPin, MessageCircle, Phone, Search, ToggleLeft, ToggleRight, UserX } from "lucide-react-native";
 import * as Linking from "expo-linking";
@@ -74,14 +79,13 @@ function PulsingDot({ color }: { color: string }) {
 
 const STATUS_META: Record<string, { label: string; color: string; icon: string }> = {
   READY_FOR_PICKUP: { label: "Ready for Pickup", color: C.blue, icon: "📦" },
-  ASSIGNED_TO_DRIVER: { label: "Your Trip", color: C.emerald, icon: "🛵" },
   IN_DELIVERY: { label: "Delivering", color: C.emerald, icon: "🚀" },
   DELIVERED: { label: "Completed", color: C.emerald, icon: "✅" },
   CANCELLED: { label: "Cancelled", color: C.red, icon: "❌" },
 };
 
 // Live statuses for driver
-const LIVE_STATUSES = ['READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY'];
+const LIVE_STATUSES = ['READY_FOR_PICKUP', 'IN_DELIVERY'];
 // Past statuses
 const PAST_STATUSES = ['DELIVERED', 'CANCELLED'];
 
@@ -173,14 +177,9 @@ export default function DriverOpportunitiesScreen() {
     }
   };
 
-  console.log('Liveclaimedorders', liveClaimedOrders)
-  console.log('ClaimedOrders', claimedOrders)
-  console.log('PastClaimedOrders', pastClaimedOrders)
-  console.log('AllOrders', allOrders)
-
   const handleMarkPickedUp = async (orderId: string) => {
     try {
-      await dispatch(updateOrderStatusThunk({ orderId, nextStatus: OrderDbStatus.IN_DELIVERY }) as any);
+      await dispatch(updateOrderStatusThunk({ orderId, status: OrderDbStatus.IN_DELIVERY }) as any);
       dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.IN_DELIVERY }));
       dispatch(addNotification({ type: "info", title: "Picked Up 📦", message: "Mark the order as delivered when complete." }));
     } catch {
@@ -190,7 +189,7 @@ export default function DriverOpportunitiesScreen() {
 
   const handleMarkDelivered = async (orderId: string) => {
     try {
-      await dispatch(updateOrderStatusThunk({ orderId, nextStatus: OrderDbStatus.DELIVERED }) as any);
+      await dispatch(updateOrderStatusThunk({ orderId, status: OrderDbStatus.DELIVERED }) as any);
       dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.DELIVERED }));
       dispatch(addNotification({ type: "success", title: "Delivered ✅", message: "Payment of 15 DH added to your balance." }));
     } catch {
@@ -284,7 +283,7 @@ export default function DriverOpportunitiesScreen() {
       <View style={s.divider} />
 
       {/* Deep-link Navigation Buttons */}
-      {(order.status === OrderDbStatus.ASSIGNED_TO_DRIVER || order.status === OrderDbStatus.IN_DELIVERY) && (
+      {(order.status === OrderDbStatus.IN_DELIVERY) && (
         <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
           {order.dialerUrl && (
             <TouchableOpacity style={s.callBtn} onPress={() => Linking.openURL(order.dialerUrl)}>
@@ -304,7 +303,7 @@ export default function DriverOpportunitiesScreen() {
       {/* Actions */}
       {showActions && (
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-          {order.status === OrderDbStatus.ASSIGNED_TO_DRIVER && (
+          {order.status === OrderDbStatus.READY_FOR_PICKUP && (
             <TouchableOpacity style={s.pickupBtn} onPress={() => handleMarkPickedUp(order.id)}>
               <CheckCircle size={14} color="#FFF" />
               <Text style={s.pickupText}>Mark Picked Up</Text>
@@ -324,8 +323,8 @@ export default function DriverOpportunitiesScreen() {
             <MessageCircle size={14} color="#FFF" />
             <Text style={s.chatText}>Chat Store</Text>
           </TouchableOpacity>
-          {/* 🚩 Failed by Client - only for READY_FOR_PICKUP, ASSIGNED_TO_DRIVER, IN_DELIVERY */}
-          {(order.status === OrderDbStatus.READY_FOR_PICKUP || order.status === OrderDbStatus.ASSIGNED_TO_DRIVER || order.status === OrderDbStatus.IN_DELIVERY) && (
+          {/* 🚩 Failed by Client - only for IN_DELIVERY */}
+          {(order.status === OrderDbStatus.IN_DELIVERY) && (
             <TouchableOpacity style={s.failedBtn} onPress={() => handleFailedByClient(order.id)}>
               <UserX size={14} color="#FFF" />
               <Text style={s.failedText}>Failed by Client</Text>
@@ -469,7 +468,7 @@ export default function DriverOpportunitiesScreen() {
                           <Text style={s.assignText}>Claim Delivery</Text>
                         </TouchableOpacity>
                         {/* TRI-PARTY CHAT GATEKEEPER: Driver cannot chat with merchant until assigned */}
-                        {order.status === "ASSIGNED_TO_DRIVER" || order.status === "IN_DELIVERY" || order.status === "DELIVERED" ? (
+                        {order.status === "IN_DELIVERY" || order.status === "DELIVERED" ? (
                           <TouchableOpacity style={s.chatSmallBtn} onPress={() => openChat(order.id, `${order.id}-merchant`)}>
                             <MessageCircle size={14} color={C.blue} />
                           </TouchableOpacity>

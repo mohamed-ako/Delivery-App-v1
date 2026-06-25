@@ -231,6 +231,7 @@ const cleanAndExtractPhone = (phone) => {
 
 
 app.set('notifierChangement', notifierChangement);
+app.set('io', io);
 
 // ==========================================
 // REGISTRATION & AUTHENTICATION CONTROLLER

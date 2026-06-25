@@ -2,7 +2,7 @@
  * app/(client)/orders.tsx
  * Client Orders Screen
  * Active orders vs history with cancel law enforcement
- * Cancel only allowed when status is strictly PENDING
+ * Cancel only allowed when status is strictly PENDING_REVIEW
  * 
  * Features:
  * - cancellationReason displayed dynamically on cancelled order cards
@@ -31,7 +31,7 @@ import { useDispatch, useSelector } from "react-redux";
 import { OrderChat } from "../../components/order-chat";
 import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from "../../hooks/use-websocket";
-import { cancelOrderThunk, fetchUserOrdersThunk, selectAllOrders } from "../../src/store/orderSlice";
+import { clientCancelOrderThunk, fetchUserOrdersThunk, selectAllOrders, updateOrderStatus } from "../../src/store/orderSlice";
 import { DeliveryOrder, OrderDbStatus, RootState } from "../../src/store/store";
 
 function FadeSlide({ children, visible }: { children: React.ReactNode; visible: boolean }) {
@@ -61,17 +61,19 @@ function PulsingDot({ color }: { color: string }) {
 }
 
 const STATUS_META: Record<string, { label: string; color: string; icon: string }> = {
-  PENDING: { label: "Approving Order", color: C.amber, icon: "⏳" },
-  ACCEPTED_BY_MERCHANT: { label: "Preparing Order", color: C.purple, icon: "👨‍🍳" },
+  PENDING_REVIEW: { label: "Pending Review", color: C.amber, icon: "⏳" },
+  WAITING_FOR_APPROVAL: { label: "Awaiting Approval", color: C.amber, icon: "⏳" },
+  WAITING_FOR_DRIVER: { label: "Looking for Driver", color: C.purple, icon: "🛵" },
+  WAITING_FOR_MERCHANT: { label: "Awaiting Merchant", color: C.purple, icon: "👨‍🍳" },
+  PREPARING: { label: "Preparing Order", color: C.purple, icon: "👨‍🍳" },
   READY_FOR_PICKUP: { label: "Ready for Pickup", color: C.blue, icon: "📦" },
-  ASSIGNED_TO_DRIVER: { label: "Driver Assigned", color: C.emerald, icon: "🛵" },
   IN_DELIVERY: { label: "On the Way", color: C.emerald, icon: "🚀" },
   DELIVERED: { label: "Delivered", color: C.emerald, icon: "✅" },
   CANCELLED: { label: "Cancelled", color: C.red, icon: "❌" },
 };
 
 // Live statuses for client
-const LIVE_STATUSES = ['PENDING', 'ACCEPTED_BY_MERCHANT', 'READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY'];
+const LIVE_STATUSES = ['PENDING_REVIEW', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER', 'WAITING_FOR_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'];
 // Past statuses
 const PAST_STATUSES = ['DELIVERED', 'CANCELLED'];
 
@@ -116,18 +118,36 @@ export default function ClientOrdersScreen() {
   const handleCancel = (orderId: string) => {
     Alert.alert("Cancel Order", "Are you sure you want to cancel this order?", [
       { text: "Keep Order", style: "cancel" },
-      { text: "Cancel Order", style: "destructive", onPress: () => dispatch(cancelOrderThunk({ orderId }) as any) },
+      {
+        text: "Cancel Order",
+        style: "destructive",
+        onPress: () => {
+          // Optimistic update: immediately mark as CANCELLED in Redux
+          dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.CANCELLED, commentaire_refus: "Cancelled by client" }));
+          // Then send to backend via dedicated client-cancel endpoint
+          // This endpoint enforces STATE LOCKOUT (only PENDING_REVIEW) and emits 'orderRemoved' Socket.io event
+          dispatch(clientCancelOrderThunk({ orderId }) as any);
+        }
+      },
     ]);
   };
 
   /**
    * CANCEL LAW ENFORCEMENT:
-   * Client can ONLY cancel when status is strictly PENDING.
-   * Once the merchant has ACCEPTED_BY_MERCHANT or PREPARING, cancellation is blocked.
+   * Client can ONLY cancel when status is strictly PENDING_REVIEW.
+   * Once the merchant has WAITING_FOR_APPROVAL or beyond, cancellation is blocked.
    * This protects store operations from mid-preparation cancellations.
+   * 
+   * Also checks if the order has been accepted by a driver or store:
+   * - If driverId is set → order is already claimed → cancel disabled
+   * - If status is beyond PENDING_REVIEW → cancel disabled
    */
-  const canCancel = (status: string) => {
-    return status === OrderDbStatus.PENDING;
+  const canCancel = (order: DeliveryOrder) => {
+    // Only allow cancel when status is strictly PENDING_REVIEW
+    if (order.status !== OrderDbStatus.PENDING_REVIEW) return false;
+    // If a driver has already been assigned, block cancellation
+    if (order.driverId) return false;
+    return true;
   };
 
   // ── DRIVER METADATA MODAL ───────────────────────────
@@ -140,7 +160,7 @@ export default function ClientOrdersScreen() {
     const meta = STATUS_META[status] || { label: status, color: C.muted, icon: "❓" };
     return (
       <View style={[s.statusBadge, { backgroundColor: meta.color + "18" }]}>
-        {status === "PENDING" ? <PulsingDot color={meta.color} /> : <Text style={{ fontSize: 12 }}>{meta.icon}</Text>}
+        {status === "PENDING_REVIEW" ? <PulsingDot color={meta.color} /> : <Text style={{ fontSize: 12 }}>{meta.icon}</Text>}
         <Text style={[s.statusText, { color: meta.color }]}>{meta.label}</Text>
       </View>
     );
@@ -199,7 +219,7 @@ export default function ClientOrdersScreen() {
 
       {/* ── DRIVER METADATA ────────────────────────────── */}
       {/* Clickable driver handler that opens a modal popup with driver summary */}
-      {(order.status === "ASSIGNED_TO_DRIVER" || order.status === "IN_DELIVERY" || order.status === "DELIVERED") && order.driver && (
+      {(order.status === "IN_DELIVERY" || order.status === "DELIVERED") && order.driver && (
         <TouchableOpacity style={s.driverInfoRow} onPress={() => openDriverModal(order.driver)}>
           <User size={14} color={C.blue} />
           <Text style={s.driverInfoText}>
@@ -211,15 +231,15 @@ export default function ClientOrdersScreen() {
 
       {/* Actions */}
       <View style={{ flexDirection: "row", gap: 8 }}>
-        {/* CANCEL LAW: Only show cancel button when status is strictly PENDING */}
-        {canCancel(order.status) && (
+        {/* CANCEL LAW: Only show cancel button when status is strictly PENDING_REVIEW */}
+        {canCancel(order) && (
           <TouchableOpacity style={s.cancelBtn} onPress={() => handleCancel(order.id)}>
             <XCircle size={14} color={C.red} />
             <Text style={s.cancelText}>Cancel</Text>
           </TouchableOpacity>
         )}
         {/* TRI-PARTY CHAT GATEKEEPER: Client can only chat with driver when driver is assigned */}
-        {(order.status === "ASSIGNED_TO_DRIVER" || order.status === "IN_DELIVERY" || order.status === "DELIVERED") && (
+        {(order.status === "IN_DELIVERY" || order.status === "DELIVERED") && (
           <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
             <MessageCircle size={14} color="#FFF" />
             <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>
