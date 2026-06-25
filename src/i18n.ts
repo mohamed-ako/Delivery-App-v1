@@ -1,0 +1,375 @@
+/**
+ * Multi-Language Translation Dictionary
+ * src/i18n.ts
+ *
+ * Supports seamless switching between English (EN), French (FR), Moroccan Arabic (AR),
+ * Spanish (ES), Dutch (NL), German (DE), and Tarifit (RIF).
+ */
+
+export type LanguageCode = "EN" | "FR" | "AR" | "ES" | "NL" | "DE" | "RIF";
+
+export interface Translations {
+  discoverStores: string;
+  landmarkAddress: string;
+  cashOnDelivery: string;
+  orderStatus: string;
+  cart: string;
+  addToCart: string;
+  placeOrder: string;
+  landmarkPlaceholder: string;
+  customerName: string;
+  customerPhone: string;
+  subtotal: string;
+  deliveryFee: string;
+  total: string;
+  unauthorized: string;
+  pending: string;
+  acceptedByMerchant: string;
+  preparing: string;
+  readyForPickup: string;
+  assignedToDriver: string;
+  inDelivery: string;
+  delivered: string;
+  cancelled: string;
+  customization: string;
+  chooseOptions: string;
+  totalPrice: string;
+  selectRole: string;
+  activeOrders: string;
+  noOrders: string;
+  startPreparing: string;
+  markReady: string;
+  acceptDelivery: string;
+  confirmDelivered: string;
+  deliverTo: string;
+  distance: string;
+  driverOpportunities: string;
+  driverOnline: string;
+  driverOffline: string;
+  storeDashboard: string;
+  productAvailability: string;
+  callCustomer: string;
+  moroccoDispatch: string;
+  cashCollected: string;
+  merchantAccept: string;
+}
+
+export const translations: Record<LanguageCode, Translations> = {
+  EN: {
+    discoverStores: "Discover Traditional Stores & Hanouts",
+    landmarkAddress: "Landmark Reference Point Address",
+    cashOnDelivery: "Cash on Delivery (COD) Only",
+    orderStatus: "Order Status Log",
+    cart: "Your Basket",
+    addToCart: "Add to Basket",
+    placeOrder: "Request Cash Delivery",
+    landmarkPlaceholder: "e.g. Opposite Mosquee Badr, near Bab Doukkala",
+    customerName: "Customer Full Name",
+    customerPhone: "GSM Phone Number",
+    subtotal: "Subtotal",
+    deliveryFee: "Livreur Delivery Charge",
+    total: "Total to Pay",
+    unauthorized: "Access Denied",
+    pending: "PENDING CONFIRMATION",
+    acceptedByMerchant: "ACCEPTED BY MERCHANT",
+    preparing: "IN THE KITCHEN / PREPARING",
+    readyForPickup: "READY FOR PICKUP (MOTO STREAM)",
+    assignedToDriver: "ASSIGNED TO LIVREUR",
+    inDelivery: "MESSENGER IN ROUTE",
+    delivered: "DELIVERED & PAID",
+    cancelled: "ORDER CANCELLED",
+    customization: "Customize Traditional Specialty",
+    chooseOptions: "Choose Extra Fillings or Sizes",
+    totalPrice: "Total Calculated Price",
+    selectRole: "Switch Operational Role",
+    activeOrders: "Active Operational Orders",
+    noOrders: "No orders matching this status path",
+    startPreparing: "Begin Store Preparation",
+    markReady: "Mark Ready for Courier Moto",
+    acceptDelivery: "Claim Delivery Run",
+    confirmDelivered: "Settle Cash COD (Delivered)",
+    deliverTo: "Deliver To",
+    distance: "Estimated Delivery Ride",
+    driverOpportunities: "Livreur Active Opportunities Tracker",
+    driverOnline: "Livreur Available (On Duty)",
+    driverOffline: "Livreur Unavailable (Off Duty)",
+    storeDashboard: "Merchant Kitchen Panel",
+    productAvailability: "Manage Merchant Items Stock",
+    callCustomer: "Initiate GSM Vocal Call",
+    moroccoDispatch: "Morocco Logistics Dispatch",
+    cashCollected: "Confirm physical Cash Collected",
+    merchantAccept: "Accept Client Request"
+  },
+  FR: {
+    discoverStores: "Découvrir les Magasins & Hanouts",
+    landmarkAddress: "Repère d'Adresse et Proximité",
+    cashOnDelivery: "Paiement à la Livraison (Cash Only)",
+    orderStatus: "Journal de Statut de Commande",
+    cart: "Votre Panier",
+    addToCart: "Ajouter au Panier",
+    placeOrder: "Commander en Espèces",
+    landmarkPlaceholder: "ex: En face de la Mosquée Badr, près de Bab Doukkala",
+    customerName: "Nom Complet du Client",
+    customerPhone: "Numéro de GSM Client",
+    subtotal: "Sous-total",
+    deliveryFee: "Frais de Livraison Livreur",
+    total: "Total à Payer",
+    unauthorized: "Accès Refusé",
+    pending: "EN ATTENTE",
+    acceptedByMerchant: "REÇU & CONFIRMÉ",
+    preparing: "EN PRÉPARATION CUISINE",
+    readyForPickup: "PRÊT POUR EXPÉDITION (MOTO)",
+    assignedToDriver: "COMMANDE ATTRIBUEE AU LIVREUR",
+    inDelivery: "LIVREUR EN CHEMIN",
+    delivered: "LIVRÉ & RESTITUÉ",
+    cancelled: "COMMANDE ANNULÉE",
+    customization: "Personnaliser la Spécialité",
+    chooseOptions: "Sélectionner Suppléments ou Tailles",
+    totalPrice: "Prix Total Calculé",
+    selectRole: "Changer de Rôle Opérationnel",
+    activeOrders: "Commandes Actives de l'Équipe",
+    noOrders: "Aucune commande à cette étape",
+    startPreparing: "Commencer la Préparation",
+    markReady: "Marquer Prêt pour Coursier",
+    acceptDelivery: "Prendre en Charge la Livraison",
+    confirmDelivered: "Confirmer Paiement & Livraison",
+    deliverTo: "Livrer À",
+    distance: "Distance Estimée",
+    driverOpportunities: "Suivi des Opportunités Livreurs",
+    driverOnline: "Livreur Actif (En Ligne)",
+    driverOffline: "Livreur Inactif (Hors Ligne)",
+    storeDashboard: "Panneau Cuisine Marchand",
+    productAvailability: "Gérer Disponibilité des Plats",
+    callCustomer: "Lancer Appel GSM Vocal",
+    moroccoDispatch: "Dispatch Logistique Maroc",
+    cashCollected: "Confirmer la Réception des Espèces",
+    merchantAccept: "Accepter la Commande Client"
+  },
+  AR: {
+    discoverStores: "اكتشف المحلات التجارية والحوانيت",
+    landmarkAddress: "عنوان قريب من (علامة مميزة)",
+    cashOnDelivery: "خلص عند الباب (دفع نقدًا عند الاستلام)",
+    orderStatus: "سجل تتبع حالة الطلبية",
+    cart: "سلة المشتريات",
+    addToCart: "إضافة إلى السلة",
+    placeOrder: "إرسال طلب التوصيل نقدًا",
+    landmarkPlaceholder: "مثال: مقابل مسجد بدر، قرب باب دكالة",
+    customerName: "الاسم الكامل للزبون",
+    customerPhone: "رقم الهاتف المحمول",
+    subtotal: "المجموع الفرعي",
+    deliveryFee: "أجرة التوصيل للموزع",
+    total: "المجموع الكلي للدفع",
+    unauthorized: "غير مسموح بالدخول",
+    pending: "في انتظار القبول",
+    acceptedByMerchant: "تم قبول الطلب من قبل التاجر",
+    preparing: "في المطبخ / قيد التحضير",
+    readyForPickup: "جاهز للتوصيل (بث الموتور)",
+    assignedToDriver: "تم التعيين للموزع",
+    inDelivery: "الموزع في الطريق إليك",
+    delivered: "تم التوصيل واستلام النقد",
+    cancelled: "تم إلغاء الطلبية",
+    customization: "تخصيص الوجبة التقليدية",
+    chooseOptions: "اختر الإضافات أو الأحجام",
+    totalPrice: "السعر الإجمالي المحتسب",
+    selectRole: "تغيير رول العمليات",
+    activeOrders: "الطلبيات النشطة بالفريق",
+    noOrders: "لا توجد طلبيات تطابق هذه الحالة",
+    startPreparing: "بدء تحضير الطلب",
+    markReady: "تعليم جاهز للتوصيل (للموتور)",
+    acceptDelivery: "قبول ترحيل الشحنة",
+    confirmDelivered: "تأكيد استلام المال والتوصيل",
+    deliverTo: "توصيل إلى",
+    distance: "المسافة التقريبية للرحلة",
+    driverOpportunities: "فرص التوصيل النشطة للموزعين",
+    driverOnline: "الموزع نشط (متوفر حاليا)",
+    driverOffline: "الموزع غير متوفر حالياً",
+    storeDashboard: "لوحة مطبخ التاجر المعتمد",
+    productAvailability: "إدارة مخزون السلع المعروضة",
+    callCustomer: "إجراء اتصال هاتفي GSM",
+    moroccoDispatch: "توزيع وإمدادات المغرب اللوجستية",
+    cashCollected: "تأكيد استلام المبلغ نقدًا",
+    merchantAccept: "الموافقة على الطلب"
+  },
+  ES: {
+    discoverStores: "Descubre Tiendas Tradicionales y Hanouts",
+    landmarkAddress: "Dirección de Referencia (Punto de Interés)",
+    cashOnDelivery: "Pago Contra Entrega (Solo Efectivo)",
+    orderStatus: "Registro de Estado del Pedido",
+    cart: "Su Cesta",
+    addToCart: "Añadir a la Cesta",
+    placeOrder: "Solicitar Entrega en Efectivo",
+    landmarkPlaceholder: "ej. Frente a la Mezquita Badr, cerca de Bab Doukkala",
+    customerName: "Nombre del Cliente",
+    customerPhone: "Número de Teléfono GSM",
+    subtotal: "Subtotal",
+    deliveryFee: "Gastos de Envío del Livreur",
+    total: "Total a Pagar",
+    unauthorized: "Acceso Denegado",
+    pending: "PENDIENTE DE CONFIRMACIÓN",
+    acceptedByMerchant: "ACEPTADO POR EL COMERCIANTE",
+    preparing: "EN COCINA / PREPARANDO",
+    readyForPickup: "LISTO PARA RECOGER (MOTO)",
+    assignedToDriver: "ASIGNADO AL LIVREUR",
+    inDelivery: "REPARTIDOR EN CAMINO",
+    delivered: "ENTREGADO Y PAGADO",
+    cancelled: "PEDIDO CANCELADO",
+    customization: "Personalizar la Especialidad",
+    chooseOptions: "Elegir Rellenos Extras o Tamaños",
+    totalPrice: "Precio Total Calculado",
+    selectRole: "Cambiar de Rol Operativo",
+    activeOrders: "Pedidos Operativos Activos",
+    noOrders: "Sin pedidos en este estado",
+    startPreparing: "Comenzar Preparación",
+    markReady: "Marcar como Listo",
+    acceptDelivery: "Reclamar Envío",
+    confirmDelivered: "Liquidar Contra Reembolso",
+    deliverTo: "Entregar A",
+    distance: "Viaje de Entrega Estimado",
+    driverOpportunities: "Seguimiento de Oportunidades del Repartidor",
+    driverOnline: "Livreur Disponible",
+    driverOffline: "Livreur No Disponible",
+    storeDashboard: "Panel de Cocina del Comerciante",
+    productAvailability: "Gestionar Stock de Artículos",
+    callCustomer: "Llamar por GSM",
+    moroccoDispatch: "Despacho de Logística Marruecos",
+    cashCollected: "Confirmar Efectivo Recibido",
+    merchantAccept: "Aceptar Pedido"
+  },
+  NL: {
+    discoverStores: "Ontdek Traditionele Winkels & Hanouts",
+    landmarkAddress: "Adres Referentiepunt (Herkenningsteken)",
+    cashOnDelivery: "Alleen Contant bij Bezorging (COD)",
+    orderStatus: "Bestelstatus Logboek",
+    cart: "Uw Winkelmand",
+    addToCart: "In Winkelmand",
+    placeOrder: "Vraag Contante Bezorging Aan",
+    landmarkPlaceholder: "bijv. Tegenover Badr Moskee, nabij Bab Doukkala",
+    customerName: "Volledige Naam Klant",
+    customerPhone: "Mobiel Telefoonnummer",
+    subtotal: "Subtotaal",
+    deliveryFee: "Bezorgkosten Livreur",
+    total: "Totaal te Betalen",
+    unauthorized: "Toegang Geweigerd",
+    pending: "WACHT OP BEVESTIGING",
+    acceptedByMerchant: "GEACCEPTEERD DOOR WINKELIER",
+    preparing: "IN DE KEUKEN / BEREIDEN",
+    readyForPickup: "KLAAR VOOR BEZORGING (MOTO)",
+    assignedToDriver: "TOEGEWEZEN AAN LIVREUR",
+    inDelivery: "KOERIER ONDERWEG",
+    delivered: "BEZORGD & BETAALD",
+    cancelled: "BESTELLING GEANNULEERD",
+    customization: "Personaliseer Traditionele Specialiteit",
+    chooseOptions: "Kies Extra Opties of Groottes",
+    totalPrice: "Totaal Berekende Prijs",
+    selectRole: "Wissel Operationele Rol",
+    activeOrders: "Actieve Operationele Bestellingen",
+    noOrders: "Geen bestellingen in deze status",
+    startPreparing: "Bereiding Starten",
+    markReady: "Markeer als Gereed",
+    acceptDelivery: "Bezorging Claimen",
+    confirmDelivered: "Contant Afrekenen (Bezorgd)",
+    deliverTo: "Bezorgen Aan",
+    distance: "Geschatte Bezorgrit",
+    driverOpportunities: "Koerier Mogelijkheden Volger",
+    driverOnline: "Livreur Beschikbaar",
+    driverOffline: "Livreur Niet Beschikbaar",
+    storeDashboard: "Keukenpaneel Winkelier",
+    productAvailability: "Beheer Productvoorraad",
+    callCustomer: "GSM Bellen",
+    moroccoDispatch: "Marokko Logistieke Verzending",
+    cashCollected: "Bevestig Contant Geld Ontvangen",
+    merchantAccept: "Accepteer Bestelling"
+  },
+  DE: {
+    discoverStores: "Entdecken Sie traditionelle Geschäfte & Hanouts",
+    landmarkAddress: "Anhaltspunkt-Adresse (Orientierungsmerkmal)",
+    cashOnDelivery: "Nur Barzahlung bei Lieferung (COD)",
+    orderStatus: "Bestellstatus-Protokoll",
+    cart: "Ihr Warenkorb",
+    addToCart: "In den Warenkorb",
+    placeOrder: "Barzahlung-Lieferung anfordern",
+    landmarkPlaceholder: "z.B. Gegenüber der Badr-Moschee, nahe Bab Doukkala",
+    customerName: "Vollständiger Kundenname",
+    customerPhone: "GSM-Telefonnummer",
+    subtotal: "Zwischensumme",
+    deliveryFee: "Livreur Zustellgebühr",
+    total: "Gesamtbetrag",
+    unauthorized: "Zugriff verweigert",
+    pending: "WARTET AUF BESTÄTIGUNG",
+    acceptedByMerchant: "VOM HÄNDLER AKZEPTIERT",
+    preparing: "IN DER KÜCHE / ZUBEREITUNG",
+    readyForPickup: "BEREIT ZUR ABHOLUNG (MOTO)",
+    assignedToDriver: "DEM LIVREUR ZUGEWIESEN",
+    inDelivery: "LIEFERANT UNTERWEGS",
+    delivered: "GELIEFERT & BEZAHLT",
+    cancelled: "BESTELLUNG STORNIERT",
+    customization: "Traditionelle Spezialität anpassen",
+    chooseOptions: "Wählen Sie Extras oder Größen",
+    totalPrice: "Berechneter Gesamtpreis",
+    selectRole: "Betriebliche Rolle wechseln",
+    activeOrders: "Aktive Betriebsaufträge",
+    noOrders: "Keine Bestellungen in diesem Status",
+    startPreparing: "Zubereitung beginnen",
+    markReady: "Als Bereit markieren",
+    acceptDelivery: "Lieferung beanspruchen",
+    confirmDelivered: "Nachname abwickeln (Geliefert)",
+    deliverTo: "Liefern an",
+    distance: "Geschätzte Lieferstrecke",
+    driverOpportunities: "Kurier Chancen-Tracker",
+    driverOnline: "Livreur Bereit",
+    driverOffline: "Livreur Nicht Bereit",
+    storeDashboard: "Küchenkonsole des Händlers",
+    productAvailability: "Artikel-Verfügbarkeit verwalten",
+    callCustomer: "GSM-Anruf starten",
+    moroccoDispatch: "Marokko Logistik-Dispatch",
+    cashCollected: "Bargelderhalt bestätigen",
+    merchantAccept: "Bestellung annehmen"
+  },
+  RIF: {
+    discoverStores: "S dhar idhukan n r3adhth thadsa",
+    landmarkAddress: "Anza dhi webrid n drops",
+    cashOnDelivery: "Ekhles dhi wekhef n thewwarth",
+    orderStatus: "Amzar n thubrizin n thasreft",
+    cart: "Thasreft Ensn",
+    addToCart: "Arni dhi thasreft",
+    placeOrder: "Sseqsa thasreft s thmna",
+    landmarkPlaceholder: "Am Mosquée Badr, s zath n Bab Doukkala",
+    customerName: "Isem Umes3our",
+    customerPhone: "Uṭṭun n GSM",
+    subtotal: "Amzar Amnekhal",
+    deliveryFee: "Thasreft n livreur n rcouri",
+    total: "Amsas n ukhelles",
+    unauthorized: "War ghak tseri3",
+    pending: "Re3wedh i weqther",
+    acceptedByMerchant: "Iqber-ith moul lhanout",
+    preparing: "Dhi tkuzinth / Ssegwi",
+    readyForPickup: "Imes dhi rweqth n moto",
+    assignedToDriver: "Iwez-ith i livreur",
+    inDelivery: "Livreur gha webrid",
+    delivered: "Iwweḍ d ukhwer rrcough",
+    cancelled: "Iskhes-ith rrcough",
+    customization: "Semguer traditional",
+    chooseOptions: "Stas s tarni d usemguer",
+    totalPrice: "Amsas n watat isegran",
+    selectRole: "Bedder roule n lxedmeth",
+    activeOrders: "Thubrizin n lxedmeth s webrid",
+    noOrders: "War dhi webrid thasreft aya",
+    startPreparing: "Bdha ssegwi dhi tkuzinth",
+    markReady: "Wez-ith gha webrid n moto",
+    acceptDelivery: "Prendre en charge la course",
+    confirmDelivered: "Wez imes i ththasreft",
+    deliverTo: "Wez drops s zath n",
+    distance: "Amzar n webrid n moto",
+    driverOpportunities: "Opportunités n livreur active",
+    driverOnline: "Livreur online (Xeddem)",
+    driverOffline: "Livreur off (War xeddem)",
+    storeDashboard: "Moul lhanout tkuzinth panel",
+    productAvailability: "Disponibilité n lmacla",
+    callCustomer: "Sawal gha GSM",
+    moroccoDispatch: "Morocco Logistics Dispatch",
+    cashCollected: "Confirm cash physical collected",
+    merchantAccept: "Iqber thasreft"
+  }
+};
+
+export default translations;

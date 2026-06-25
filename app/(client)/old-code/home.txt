@@ -1,0 +1,316 @@
+import { useRouter } from "expo-router";
+import { Search, SlidersHorizontal } from "lucide-react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Image, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { useDispatch, useSelector } from "react-redux";
+import { fetchMerchantStoresThunk, selectStores } from "../../src/store/merchantSlice";
+import { AppDispatch, RootState } from "../../src/store/store";
+
+export default function ClientHomeScreen() {
+  const router = useRouter();
+  const dispatch = useDispatch<AppDispatch>();
+
+  const merchants = useSelector(selectStores);
+  const authStatus = useSelector((state: RootState) => state.auth.status);
+  const user = useSelector((state: RootState) => state.auth.user);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeCategory, setActiveCategory] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<"rating" | "time" | null>(null);
+
+  const categories = [
+    { name: "Promotions", emoji: "🏷️" },
+    { name: "Healthy", emoji: "🥑" },
+    { name: "Asian", emoji: "🥢" },
+    { name: "Burgers", emoji: "🍔" },
+  ];
+
+  // Debug Hook: Track if the component satisfies conditions to fetch data
+  useEffect(() => {
+    console.log("Current User Object:", user);
+    if (user?.id || user?._id) {
+      const targetId = user.id || user._id;
+      dispatch(fetchMerchantStoresThunk(targetId));
+    } else {
+      console.warn("fetchMerchantStoresThunk blocked: user.id is undefined.");
+    }
+  }, [dispatch, user]);
+
+  const handlePressStore = (storeId: string) => {
+    router.push({
+      pathname: "/(client)/restaurant",
+      params: { id: storeId }
+    });
+  };
+
+  // Processing Filtered Arrays safely
+  let filteredStores = merchants ? [...merchants] : [];
+
+  if (activeCategory) {
+    filteredStores = filteredStores.filter(store =>
+      store.category?.toLowerCase() === activeCategory.toLowerCase()
+    );
+  }
+
+  if (searchQuery.trim() !== "") {
+    filteredStores = filteredStores.filter(store =>
+      store.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      store.city?.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }
+
+  if (sortBy === "rating") {
+    filteredStores.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  } else if (sortBy === "time") {
+    filteredStores.sort((a, b) => (a.deliveryTime || "").localeCompare(b.deliveryTime || ""));
+  }
+
+  if (authStatus === "loading") {
+    return (
+      <SafeAreaView style={styles.center}>
+        <ActivityIndicator size="large" color="#FF6C44" />
+      </SafeAreaView>
+    );
+  }
+  return (
+    <SafeAreaView style={styles.safeContainer}>
+      {/* Sticky top Search bar & logo */}
+      <View style={styles.topStickyHeader}>
+        <View style={styles.logoRow}>
+          <Text style={styles.headerSubtitle}>🇲🇦 FAST DISPATCH</Text>
+          <Text style={styles.headerPrimaryTitle}>Morocco Express</Text>
+        </View>
+        <View style={styles.searchContainer}>
+          <Search size={18} color="#9CA3AF" style={styles.searchIcon} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Try 'pizza' or 'dumplings'..."
+            placeholderTextColor="#9CA3AF"
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          <TouchableOpacity style={styles.filterMenuButton}>
+            <SlidersHorizontal size={16} color="#000000" />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scrollPadding} showsVerticalScrollIndicator={false}>
+        {/* Horizontal Category Shortcuts */}
+        <Text style={styles.sectionHeader}>Explore Souks & Kitchens</Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.categoryScroll}
+          contentContainerStyle={styles.categoryScrollContent}
+        >
+          {categories.map((cat) => {
+            const isSelected = activeCategory === cat.name;
+            return (
+              <TouchableOpacity
+                key={cat.name}
+                style={[styles.categoryBtn, isSelected && styles.categoryBtnActive]}
+                onPress={() => setActiveCategory(isSelected ? null : cat.name)}
+              >
+                <View style={[styles.emojiCircle, isSelected && styles.emojiCircleActive]}>
+                  <Text style={styles.emojiText}>{cat.emoji}</Text>
+                </View>
+                <Text style={[styles.categoryLabel, isSelected && styles.categoryLabelActive]}>
+                  {cat.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* Filter Pill Row */}
+        <View style={styles.filterPillsRow}>
+          <TouchableOpacity
+            style={[styles.filterPill, sortBy === "rating" && styles.filterPillActive]}
+            onPress={() => setSortBy(sortBy === "rating" ? null : "rating")}
+          >
+            <Text style={[styles.filterPillText, sortBy === "rating" && styles.filterPillTextActive]}>
+              Top Rated 🌟
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.filterPill, sortBy === "time" && styles.filterPillActive]}
+            onPress={() => setSortBy(sortBy === "time" ? null : "time")}
+          >
+            <Text style={[styles.filterPillText, sortBy === "time" && styles.filterPillTextActive]}>
+              Fast Delivery ⚡
+            </Text>
+          </TouchableOpacity>
+          {activeCategory && (
+            <TouchableOpacity
+              style={[styles.filterPill, styles.filterPillReset]}
+              onPress={() => setActiveCategory(null)}
+            >
+              <Text style={styles.filterPillResetText}>Clear "{activeCategory}" ×</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Popular Brands Slideshow */}
+        <View style={styles.sectionDivider} />
+        <View style={styles.sectionTitleRow}>
+          <Text style={styles.sectionTitle}>Popular Brands</Text>
+          <Text style={styles.sectionLink}>See all</Text>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.popularRowScroll}
+          contentContainerStyle={styles.popularRowContent}
+        >
+          {filteredStores.slice(0, 5).map((store) => (
+            <TouchableOpacity
+              key={store._id}
+              style={styles.popularCard}
+              onPress={() => handlePressStore(store._id)}
+              activeOpacity={0.9}
+            >
+              <Image source={{ uri: store.image || 'https://via.placeholder.com/150' }} style={styles.popularCardImage} />
+              <View style={styles.popularCardOverlay}>
+                <Text style={styles.ratingBadgeText}>🌟 4.8</Text>
+              </View>
+              <View style={styles.popularDetails}>
+                <Text style={styles.popularName} numberOfLines={1}>{store.name}</Text>
+                <View style={styles.metaRow}>
+                  <Text style={styles.metadataText}>25-35 min</Text>
+                  <Text style={styles.metadataDot}>•</Text>
+                  <Text style={styles.metadataText}>Free Del.</Text>
+                </View>
+                <View style={styles.tagRow}>
+                  <Text style={styles.tagText}>{store.type || 'Kitchen'}</Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        {/* Grid Framework: Favorites */}
+        <View style={styles.sectionDivider} />
+        <Text style={styles.sectionTitle}>Your Picks / Favorites</Text>
+        <Text style={styles.sectionSubtitle}>Handpicked traditional favorites for you</Text>
+
+        <View style={styles.favoritesGridContainer}>
+          {filteredStores.slice(0, 4).map((store) => (
+            <TouchableOpacity
+              key={store._id}
+              style={styles.gridCard}
+              onPress={() => handlePressStore(store._id)}
+              activeOpacity={0.9}
+            >
+              <View style={styles.gridImageContainer}>
+                <Image source={{ uri: store.image || 'https://via.placeholder.com/150' }} style={styles.gridImage} />
+                <View style={styles.gridRatingBadge}>
+                  <Text style={styles.gridRatingText}>4.7</Text>
+                </View>
+              </View>
+              <View style={styles.gridCardContent}>
+                <Text style={styles.gridCardTitle} numberOfLines={1}>{store.name}</Text>
+                <Text style={styles.gridCardMeta}>20 min • Free</Text>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* List of remaining kitchens */}
+        <View style={styles.sectionDivider} />
+        <Text style={styles.sectionTitle}>All Kitchens near you</Text>
+        <View style={styles.verticalListContainer}>
+          {filteredStores.map((store) => (
+            <TouchableOpacity
+              key={store._id}
+              style={styles.rowStoreCard}
+              onPress={() => handlePressStore(store._id)}
+              activeOpacity={0.9}
+            >
+              <Image source={{ uri: store.image || 'https://via.placeholder.com/150' }} style={styles.rowStoreImage} />
+              <View style={styles.rowStoreDetails}>
+                <Text style={styles.rowStoreName}>{store.name}</Text>
+                <Text style={styles.rowStoreTags}>{store.type || 'Traditional'} • {store.city}</Text>
+                <View style={styles.rowStoreMetaRow}>
+                  <Text style={styles.rowStoreMetaItem}>⭐ 4.5 (100+)</Text>
+                  <Text style={styles.rowStoreMetaDivider}>|</Text>
+                  <Text style={styles.rowStoreMetaItem}>🕒 30 min</Text>
+                  <Text style={styles.rowStoreMetaDivider}>|</Text>
+                  <Text style={styles.rowStoreMetaItem}>🛵 Free</Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeContainer: { flex: 1, backgroundColor: "#F9FAFB" },
+  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F9FAFB" },
+  topStickyHeader: { backgroundColor: "#FFFFFF", paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
+  logoRow: { marginBottom: 10 },
+  headerSubtitle: { fontSize: 9, fontWeight: "900", color: "#10B981", letterSpacing: 2, marginBottom: 2 },
+  headerPrimaryTitle: { fontSize: 24, fontWeight: "900", color: "#111827", letterSpacing: -0.5 },
+  searchContainer: { flexDirection: "row", alignItems: "center" },
+  searchIcon: { position: "absolute", left: 12, zIndex: 10 },
+  searchInput: { flex: 1, height: 40, backgroundColor: "#F3F4F6", borderRadius: 20, paddingLeft: 38, paddingRight: 48, fontSize: 13, color: "#111827", fontWeight: "500" },
+  filterMenuButton: { position: "absolute", right: 4, width: 32, height: 32, borderRadius: 16, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#E5E7EB" },
+  scrollPadding: { paddingBottom: 40 },
+  sectionHeader: { fontSize: 18, fontWeight: "800", color: "#111827", marginLeft: 16, marginTop: 20, marginBottom: 12 },
+  categoryScroll: { marginBottom: 14 },
+  categoryScrollContent: { paddingHorizontal: 16, gap: 8 },
+  categoryBtn: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFFFFF", borderWidth: 1.5, borderColor: "#E5E7EB", borderRadius: 24, paddingLeft: 4, paddingRight: 14, paddingVertical: 4 },
+  categoryBtnActive: { borderColor: "#10B981", backgroundColor: "#ECFDF5" },
+  emojiCircle: { width: 32, height: 32, borderRadius: 16, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center", marginRight: 6 },
+  emojiCircleActive: { backgroundColor: "#10B981" },
+  emojiText: { fontSize: 16 },
+  categoryLabel: { fontSize: 12, fontWeight: "800", color: "#374151" },
+  categoryLabelActive: { color: "#047857" },
+  filterPillsRow: { flexDirection: "row", paddingHorizontal: 16, gap: 8, marginBottom: 16 },
+  filterPill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E5E7EB" },
+  filterPillActive: { backgroundColor: "#111827", borderColor: "#111827" },
+  filterPillText: { fontSize: 11, fontWeight: "600", color: "#4B5563" },
+  filterPillTextActive: { color: "#FFFFFF" },
+  filterPillReset: { backgroundColor: "#FEF2F2", borderColor: "#FCA5A5" },
+  filterPillResetText: { fontSize: 11, fontWeight: "700", color: "#DC2626" },
+  sectionDivider: { height: 6, backgroundColor: "#F3F4F6", marginVertical: 12 },
+  sectionTitleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingRight: 16 },
+  sectionTitle: { fontSize: 18, fontWeight: "800", color: "#111827", paddingHorizontal: 16, marginTop: 12 },
+  sectionSubtitle: { fontSize: 11, fontWeight: "600", color: "#6B7280", paddingHorizontal: 16, marginTop: 1, marginBottom: 10 },
+  sectionLink: { fontSize: 12, fontWeight: "700", color: "#10B981", marginTop: 12 },
+  popularRowScroll: { marginBottom: 12 },
+  popularRowContent: { paddingHorizontal: 16, gap: 12 },
+  popularCard: { width: 150, backgroundColor: "#FFFFFF", borderRadius: 16, borderWidth: 1, borderColor: "#E5E7EB", overflow: "hidden" },
+  popularCardImage: { width: "100%", height: 100, backgroundColor: "#F3F4F6" },
+  popularCardOverlay: { position: "absolute", top: 8, right: 8, backgroundColor: "#FFFFFF", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 10 },
+  ratingBadgeText: { fontSize: 9, fontWeight: "700", color: "#111827" },
+  popularDetails: { padding: 10 },
+  popularName: { fontSize: 13, fontWeight: "800", color: "#111827" },
+  metaRow: { flexDirection: "row", alignItems: "center", marginTop: 2 },
+  metadataText: { fontSize: 11, fontWeight: "600", color: "#6B7280" },
+  metadataDot: { fontSize: 11, fontWeight: "600", color: "#9CA3AF", marginHorizontal: 4 },
+  tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 },
+  tagText: { fontSize: 9, fontWeight: "700", color: "#047857", backgroundColor: "#ECFDF5", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  favoritesGridContainer: { paddingHorizontal: 16, flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
+  gridCard: { width: "48%", backgroundColor: "#FFFFFF", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", overflow: "hidden" },
+  gridImageContainer: { width: "100%", height: 100, backgroundColor: "#F3F4F6" },
+  gridImage: { width: "100%", height: "100%", resizeMode: "cover" },
+  gridRatingBadge: { position: "absolute", bottom: 6, right: 6, backgroundColor: "rgba(0,0,0,0.6)", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  gridRatingText: { fontSize: 9, fontWeight: "700", color: "#FFFFFF" },
+  gridCardContent: { padding: 8 },
+  gridCardTitle: { fontSize: 12, fontWeight: "800", color: "#111827" },
+  gridCardMeta: { fontSize: 10, fontWeight: "600", color: "#6B7280", marginTop: 2 },
+  verticalListContainer: { paddingHorizontal: 16, gap: 12, marginTop: 8 },
+  rowStoreCard: { flexDirection: "row", backgroundColor: "#FFFFFF", borderRadius: 16, borderWidth: 1, borderColor: "#E5E7EB", overflow: "hidden", padding: 10 },
+  rowStoreImage: { width: 80, height: 80, borderRadius: 10, backgroundColor: "#F3F4F6" },
+  rowStoreDetails: { flex: 1, marginLeft: 12, justifyContent: "center" },
+  rowStoreName: { fontSize: 14, fontWeight: "800", color: "#111827" },
+  rowStoreTags: { fontSize: 11, fontWeight: "500", color: "#6b7280", marginTop: 2 },
+  rowStoreMetaRow: { flexDirection: "row", alignItems: "center", marginTop: 6, gap: 6 },
+  rowStoreMetaItem: { fontSize: 11, fontWeight: "700", color: "#4B5563" },
+  rowStoreMetaDivider: { fontSize: 11, color: "#E5E7EB" }
+});

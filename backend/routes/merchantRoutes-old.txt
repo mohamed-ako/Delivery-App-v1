@@ -1,0 +1,332 @@
+// D:\DEV\DeliveryApp\backend\routes\merchantRoutes.js
+
+const express = require('express');
+const router = express.Router();
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+const Merchant = require('../models/Merchant');
+const mongoose = require('mongoose');
+
+// AUTOMATIC DIRECTORY CHECK: Create the directory if it doesn't exist
+const uploadDir = path.join(__dirname, '..', 'uploads');
+if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+// Configure local storage parameters for merchant branding uploads
+const storage = multer.diskStorage({
+    destination: function (req, file, cb) {
+        cb(null, uploadDir);
+    },
+    filename: function (req, file, cb) {
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+    }
+});
+
+const upload = multer({ storage: storage });
+
+module.exports = function (notifierChangement) {
+
+    // =================================================================
+    // 1. SHOP CRUD: CREATE A NEW SHOP (LINKED TO USER_ID)
+    // =================================================================
+    router.post('/', upload.single('image'), async (req, res) => {
+        try {
+            const { name, category, address, deliveryTime, phone, city, ownerId, description, latitude, longitude } = req.body;
+
+            const finalUserId = ownerId || req.body.user_id;
+            const finalType = category || req.body.type;
+
+            if (!name || !finalUserId) {
+                return res.status(400).json({ error: "Shop name and an owner identifier (ownerId/user_id) are required." });
+            }
+
+            let locationObject = undefined;
+            if (latitude && longitude) {
+                locationObject = {
+                    type: 'Point',
+                    coordinates: [parseFloat(longitude), parseFloat(latitude)]
+                };
+            }
+
+            const finalImage = req.file ? req.file.filename : (req.body.image || "default_shop.png");
+
+            const newMerchant = new Merchant({
+                user_id: finalUserId,
+                name,
+                type: finalType || 'Restaurant',
+                image: finalImage,
+                address: address,
+                phone: phone,
+                description: description || "",
+                deliveryTime: deliveryTime,
+
+                city: city || 'Al Hoceima',
+                location: locationObject,
+                menu: []
+            });
+
+            await newMerchant.save();
+            if (notifierChangement) notifierChangement();
+            return res.status(201).json(newMerchant);
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+
+
+
+    // =================================================================
+    // 2. SHOP CRUD: READ ALL SHOPS (PASSES GEOJSON BACK TO SLICE)
+    // =================================================================
+    router.get('/owner/:userId', async (req, res) => {
+        try {
+            const shops = await Merchant.find({ user_id: req.params.userId });
+            console.log("shops", shops, '***********************');
+            console.log("items", shops.menu, '***********************');
+
+
+            return res.json(shops);
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+
+    // =================================================================
+    // 3. SHOP CRUD: UPDATE SHOP PROFILE (UPGRADED FOR MULTIPART FILES)
+    // =================================================================
+    // =================================================================
+    // 3. SHOP CRUD: UPDATE SHOP PROFILE (FIXED IMAGE OVERRIDE)
+    router.patch('/:id', upload.single('image'), async (req, res) => {
+        try {
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return res.status(400).json({ error: "Invalid Shop ID sequence format." });
+            }
+
+            const { name, category, type, address, phone, deliveryTime, options, city, description, latitude, longitude } = req.body;
+
+            const updateFields = {
+                name,
+                type: category || type,
+                address,
+                phone,
+                city,
+                description,
+                deliveryTime,
+                options
+            };
+
+            if (latitude && longitude) {
+                updateFields.location = {
+                    type: 'Point',
+                    coordinates: [parseFloat(longitude), parseFloat(latitude)]
+                };
+            }
+
+            // 📍 AIR-TIGHT IMAGE PROTECTION
+            if (req.file) {
+                updateFields.image = req.file.filename;
+            } else if (
+                req.body.image &&
+                req.body.image !== "undefined" &&
+                req.body.image !== "null" &&
+                req.body.image.trim() !== ""
+            ) {
+                updateFields.image = req.body.image;
+            } else {
+                delete updateFields.image; // Leave current db image completely untouched
+            }
+
+            // Remove any undefined keys to avoid erasing existing values
+            Object.keys(updateFields).forEach(key => updateFields[key] === undefined && delete updateFields[key]);
+
+            const updatedShop = await Merchant.findByIdAndUpdate(
+                id,
+                updateFields,
+                { new: true, runValidators: true }
+            );
+
+            if (!updatedShop) return res.status(404).json({ error: "Shop instance not found." });
+
+            if (notifierChangement) notifierChangement();
+            return res.status(200).json(updatedShop);
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+    // =================================================================
+    // 4. SHOP CRUD: DELETE AN ENTIRE SHOP INSTANCE
+    // =================================================================
+    router.delete('/:id', async (req, res) => {
+        try {
+            const deletedShop = await Merchant.findByIdAndDelete(req.params.id);
+            if (!deletedShop) return res.status(404).json({ error: "Shop instance not found." });
+
+            if (notifierChangement) notifierChangement();
+            return res.json({ success: true, message: "Shop dropped permanently." });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+
+
+
+
+
+
+    // =================================================================
+    // 5. PRODUCT CRUD: ADD NEW PRODUCT TO A SHOP'S EMBEDDED MENU
+    // =================================================================
+
+    router.post('/:shopId/products', upload.single('image'), async (req, res) => {
+        try {
+            const {
+                name,
+                price,
+                description,
+                options,
+                tags,
+                oldPrice,
+                showDiscount,
+                isAlwaysAvailable,
+                availableFromTime,
+                availableUntilTime,
+                isAvailable
+            } = req.body;
+
+            const shop = await Merchant.findById(req.params.shopId);
+            if (!shop) return res.status(404).json({ error: "Target shop not found." });
+
+            if (!name) {
+                return res.status(400).json({ error: "Product name parameter is mandatory." });
+            }
+
+            // 📍 Matches shop profile image pattern exactly:
+            const finalImage = req.file ? req.file.filename : (req.body.image || "default_food.png");
+
+            const newProduct = {
+                name,
+                price: price ? Number(price) : 0,
+                description: description || "",
+                image: finalImage,
+                options: options ? (typeof options === 'string' ? JSON.parse(options) : options) : [],
+                tags: tags ? (typeof tags === 'string' ? JSON.parse(tags) : tags) : ['standard'],
+
+                // Pricing Logic Configurations
+                oldPrice: oldPrice ? Number(oldPrice) : null,
+                showDiscount: showDiscount === 'true' || showDiscount === true,
+
+                // Scheduling Configurations
+                isAlwaysAvailable: isAlwaysAvailable === 'true' || isAlwaysAvailable === true,
+                availableFromTime: availableFromTime || null,
+                availableUntilTime: availableUntilTime || null,
+                isAvailable: isAvailable === 'true' || isAvailable === true
+            };
+
+            shop.menu.push(newProduct);
+            await shop.save();
+
+            if (notifierChangement) notifierChangement();
+            return res.status(201).json(shop.menu[shop.menu.length - 1]);
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+    // =================================================================
+    // 5B. PRODUCT CRUD: UPDATE AN EXISTING PRODUCT IN EMBEDDED MENU
+    // =================================================================
+    router.patch('/:shopId/products/:productId', upload.single('image'), async (req, res) => {
+        try {
+            const { shopId, productId } = req.params;
+
+            const shop = await Merchant.findById(shopId);
+            if (!shop) return res.status(404).json({ error: "Target shop not found." });
+
+            // Safe lookup that works regardless of whether menu is a subdocument array or flat array
+            const productIndex = shop.menu.findIndex(p => p._id && p._id.toString() === productId.toString());
+            if (productIndex === -1) return res.status(404).json({ error: "Product not found in menu catalog." });
+
+            const targetProduct = shop.menu[productIndex];
+            const {
+                name, price, description, options, tags, oldPrice,
+                showDiscount, isAlwaysAvailable, availableFromTime, availableUntilTime, isAvailable
+            } = req.body;
+
+            // Apply updates only if the values are explicitly passed
+            if (name !== undefined) targetProduct.name = name;
+            if (price !== undefined) targetProduct.price = Number(price);
+            if (description !== undefined) targetProduct.description = description;
+
+            if (isAvailable !== undefined) {
+                targetProduct.isAvailable = (isAvailable === 'true' || isAvailable === true);
+            }
+
+            // Image handling logic
+            if (req.file) {
+                targetProduct.image = req.file.filename;
+            } else if (req.body.image && req.body.image !== "undefined") {
+                targetProduct.image = req.body.image;
+            }
+
+            if (options !== undefined) {
+                targetProduct.options = options ? (typeof options === 'string' ? JSON.parse(options) : options) : [];
+            }
+
+            if (showDiscount !== undefined) targetProduct.showDiscount = (showDiscount === 'true' || showDiscount === true);
+            if (oldPrice !== undefined) targetProduct.oldPrice = oldPrice ? Number(oldPrice) : null;
+            if (isAlwaysAvailable !== undefined) targetProduct.isAlwaysAvailable = (isAlwaysAvailable === 'true' || isAlwaysAvailable === true);
+            if (availableFromTime !== undefined) targetProduct.availableFromTime = availableFromTime || null;
+            if (availableUntilTime !== undefined) targetProduct.availableUntilTime = availableUntilTime || null;
+
+
+            if (tags !== undefined && tags !== "undefined") {
+                targetProduct.tags = typeof tags === 'string' ? JSON.parse(tags) : tags;
+            }
+
+            // Tell Mongoose to explicitly listen for deep array modifications
+            shop.markModified('menu');
+            await shop.save();
+
+            if (notifierChangement) notifierChangement();
+
+            return res.status(200).json({ shopId, product: shop.menu[productIndex] });
+        } catch (err) {
+            // ALWAYS return JSON on error, never let express throw HTML text
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+    // =================================================================
+    // 6. PRODUCT CRUD: DELETE A PRODUCT FROM A SHOP'S EMBEDDED MENU
+    // =================================================================
+    router.delete('/:shopId/products/:productId', async (req, res) => {
+        try {
+            const { shopId, productId } = req.params;
+            const shop = await Merchant.findById(shopId);
+            if (!shop) return res.status(404).json({ error: "Target shop not found." });
+
+            // Re-assign filtered array directly to clear items securely
+            shop.menu = shop.menu.filter(p => p._id && p._id.toString() !== productId.toString());
+
+            shop.markModified('menu');
+            await shop.save();
+
+            if (notifierChangement) notifierChangement();
+
+            return res.status(200).json({ shopId, productId });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
+};
+
+module.exports = router;

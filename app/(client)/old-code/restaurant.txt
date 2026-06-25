@@ -1,0 +1,545 @@
+import { useLocalSearchParams, useRouter } from "expo-router";
+// Added missing Star, Clock, and Info icon components
+import { ArrowLeft, Clock, Info, ShoppingCart, Star } from "lucide-react-native";
+import React from "react";
+import { Dimensions, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useDispatch, useSelector } from "react-redux";
+
+import { selectStores } from "../../src/store/merchantSlice";
+// import { selectCart } from "../../src/store/store";
+import { selectCartItems } from "../../src/store/orderSlice"; // path to your orderSlice file
+// Get layout dimensions
+const { width } = Dimensions.get("window");
+// FIXED: Calculate 'cardWidth' so the 2-column grid works cleanly
+const cardWidth = (width - 42) / 2;
+
+export default function RestaurantMenuScreen() {
+    const router = useRouter();
+    const dispatch = useDispatch();
+    const { id } = useLocalSearchParams<{ id: string }>();
+
+    // Find store reference from Redux State
+    const store = useSelector(selectStores).find(r => r._id === id);
+    const globalCart = useSelector(selectCartItems) || [];
+    const merchantCartItems = globalCart[id || ""] || [];
+
+    // Temporary local state structure for cart adjustments 
+    // (Replace these with your actual dispatch functions later)
+    const handleAddToCart = (item: any) => {
+        // If the product contains customization options, bypass instant addition and open customizations
+        if (item.options && (typeof item.options === 'string' ? JSON.parse(item.options).length > 0 : item.options.length > 0)) {
+            handlePressCustomize(item);
+            return;
+        }
+
+        console.log("Adding regular item to Redux:", item.id || item._id);
+        // Dispatch your actual action creator payload to the store
+        // dispatch(addToCart({ shopId: id, item: { id: item._id || item.id, name: item.name, price: item.price, quantity: 1 } }));
+    };
+
+    const handleRemoveFromCart = (itemId: string) => {
+        console.log("Removing item from Redux:", itemId);
+        // dispatch(removeFromCart({ shopId: id, itemId }));
+    };
+
+    const handlePressCustomize = (item: any) => {
+        console.log("Open customization view for:", item.name);
+
+        router.push({
+            pathname: "/(client)/customize",
+            params: {
+                // FIX: Match the exact keys useLocalSearchParams expects
+                storeId: id,
+                itemId: item._id || item.id,
+
+                productName: item.name,
+                productPrice: item.price,
+                rawOptions: JSON.stringify(item.options || [])
+            }
+        });
+    };
+    if (!store) {
+        return (
+            <SafeAreaView style={styles.center}>
+                <Text style={styles.errorText}>Store information could not be found.</Text>
+            </SafeAreaView>
+        );
+    }
+
+    // Fallback map array configurations if fields do not exist yet in db
+    const menuItems = store.menu || [];
+    const tagsArray = store.type ? [store.type] : ["Kitchen"];
+
+    const totalCartItems = merchantCartItems.reduce((sum, item) => sum + item.quantity, 0);
+    const totalCartCost = merchantCartItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+
+    return (
+        <SafeAreaView style={styles.safeContainer} edges={["bottom"]}>
+            <ScrollView contentContainerStyle={styles.scrollPadding} showsVerticalScrollIndicator={false}>
+
+                {/* Hero Billboard cover image */}
+                <View style={styles.heroContainer}>
+                    <Image
+                        source={
+                            store.image && store.image !== "default_food.png"
+                                ? { uri: `https://sip-splinter-velcro.ngrok-free.dev/uploads/${store.image}` }
+                                : { uri: 'https://via.placeholder.com/150' }
+                        } style={styles.heroImage}
+                    />
+                    <View style={styles.blurGradientOverlay} />
+
+                    {/* Absolute-positioned floating back button */}
+                    <TouchableOpacity
+                        style={styles.floatingBackButton}
+                        onPress={() => router.back()}
+                        activeOpacity={0.8}
+                    >
+                        <ArrowLeft size={20} color="#000000" />
+                    </TouchableOpacity>
+                </View>
+
+                {/* Store Info Banner details */}
+                <View style={styles.infoContainer}>
+                    <View style={styles.titleRow}>
+                        <Text style={styles.storeName}>{store.name}</Text>
+                        <View style={styles.ratingBox}>
+                            <Star size={14} color="#D97706" style={styles.starIcon} />
+                            <Text style={styles.ratingText}>{store.rating || "4.5"}</Text>
+                            <Text style={styles.reviewsCount}>({store.reviewsCount || "100+"})</Text>
+                        </View>
+                    </View>
+
+                    <Text style={styles.categoriesText}>
+                        {tagsArray.join(" • ")}
+                    </Text>
+
+                    {/* Delivery & Time badges */}
+                    <View style={styles.bannerMetaRow}>
+                        <View style={styles.badgeItem}>
+                            <Clock size={14} color="#10B981" />
+                            <Text style={styles.badgeText}>{store.deliveryTime || "20-30"} mins</Text>
+                        </View>
+                        <View style={styles.metaDivider}></View>
+                        <View style={styles.badgeItem}>
+                            <ShoppingCart size={14} color="#10B981" />
+                            <Text style={styles.badgeText}>
+                                {store.deliveryFee === 0 ? "Free" : `${store.deliveryFee} DH`} Delivery
+                            </Text>
+                        </View>
+                    </View>
+
+                    <View style={styles.noticeBox}>
+                        <Info size={14} color="#4B5563" />
+                        <Text style={styles.noticeText}>Livreur orders require physical COD billing. Keep GSM open!</Text>
+                    </View>
+                </View>
+
+                {/* Double Column Product Feed */}
+                <Text style={styles.sectionHeader}>Traditional Culinary Menu</Text>
+
+                <View style={styles.twoColumnGrid}>
+                    {menuItems.map((item: any) => {
+                        console.log(item);
+                        // Find if item already exists inside your global cart state matching this item id
+                        const cartMatch = merchantCartItems.find((c: any) => c.id === item._id || c.id === item.id);
+                        const qty = cartMatch ? cartMatch.quantity : 0;
+                        console.log("qty", qty);
+
+                        return (
+                            <View key={item._id || item.id} style={styles.productCard}>
+                                <Image
+                                    source={
+                                        item.image && item.image !== "default_food.png"
+                                            ? { uri: `https://sip-splinter-velcro.ngrok-free.dev/uploads/${item.image}` }
+                                            : { uri: 'https://via.placeholder.com/150' }
+                                    } style={styles.productImage}
+                                />
+                                <View style={styles.productDetails}>
+                                    <Text style={styles.productTitle} numberOfLines={1}>{item.name}</Text>
+                                    <Text style={styles.productDescription} numberOfLines={2}>
+                                        {item.description || "Fresh, handcrafted delicious local dish prepared daily."}
+                                    </Text>
+
+                                    <View style={styles.priceRow}>
+                                        <Text style={styles.productPrice}>{item.price} DH</Text>
+
+                                        {qty > 0 ? (
+                                            <View style={styles.qtyControlsContainer}>
+                                                <TouchableOpacity style={styles.qtyMinButton} onPress={() => handleRemoveFromCart(item._id || item.id)}>
+                                                    <Text style={styles.qtyControlText}>-</Text>
+                                                </TouchableOpacity>
+                                                <Text style={styles.qtyTextLabel}>{qty}</Text>
+                                                <TouchableOpacity style={styles.qtyAddButton} onPress={() => handleAddToCart(item)}>
+                                                    <Text style={styles.qtyControlText}>+</Text>
+                                                </TouchableOpacity>
+                                            </View>
+                                        ) : (
+                                            <TouchableOpacity
+                                                style={styles.addMiniButton}
+                                                onPress={() => handleAddToCart(item)} // Changed from item._id to the full item object
+                                            >
+                                                <Text style={styles.addMiniButtonText}>+ Add</Text>
+                                            </TouchableOpacity>
+                                        )}
+                                    </View>
+
+                                    {item.options && (
+                                        <TouchableOpacity
+                                            style={styles.customOptionsButton}
+                                            onPress={() => handlePressCustomize(item)}
+                                        >
+                                            <Text style={styles.customOptionsButtonText}>⚙️ Customize options</Text>
+                                        </TouchableOpacity>
+                                    )}
+                                </View>
+                            </View>
+                        );
+                    })}
+                </View>
+
+            </ScrollView>
+
+            {/* Floating Bottom Cart Trigger */}
+            {totalCartItems > 0 && (
+                <View style={styles.floatingCartContainer}>
+                    <View style={styles.basketStats}>
+                        <View style={styles.basketBadge}>
+                            <Text style={styles.basketBadgeText}>{totalCartItems}</Text>
+                        </View>
+                        <View>
+                            <Text style={styles.basketTitle}>Basket Total</Text>
+                            <Text style={styles.basketPriceText}>{totalCartCost.toFixed(2)} DH</Text>
+                        </View>
+                    </View>
+                    <TouchableOpacity
+                        style={styles.basketActionButton}
+                        onPress={() => {
+                            router.push({
+                                pathname: "/(client)/home",
+                                params: { checkoutSimulState: "active" }
+                            });
+                        }}
+                        activeOpacity={0.85}
+                    >
+                        <Text style={styles.basketActionButtonText}>Examine Basket</Text>
+                    </TouchableOpacity>
+                </View>
+            )}
+
+        </SafeAreaView>
+    );
+}
+
+const styles = StyleSheet.create({
+    safeContainer: {
+        flex: 1,
+        backgroundColor: "#F9FAFB",
+    },
+    center: {
+        flex: 1,
+        justifyContent: "center",
+        alignItems: "center",
+        backgroundColor: "#FFFFFF"
+    },
+    errorText: {
+        color: "#6B7280",
+        fontSize: 15,
+        fontWeight: "500"
+    },
+    scrollPadding: {
+        paddingBottom: 110,
+    },
+    heroContainer: {
+        width: "100%",
+        height: 180,
+        backgroundColor: "#E5E7EB",
+        position: "relative",
+    },
+    heroImage: {
+        width: "100%",
+        height: "100%",
+        resizeMode: "cover",
+    },
+    blurGradientOverlay: {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 60,
+        backgroundColor: "rgba(0,0,0,0.45)",
+    },
+    floatingBackButton: {
+        position: "absolute",
+        top: 16,
+        left: 16,
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: "#FFFFFF",
+        alignItems: "center",
+        justifyContent: "center",
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.15,
+        shadowRadius: 4,
+        elevation: 3,
+        borderWidth: 1,
+        borderColor: "#E5E7EB",
+    },
+    infoContainer: {
+        backgroundColor: "#FFFFFF",
+        borderRadius: 16,
+        marginTop: -20,
+        marginHorizontal: 16,
+        padding: 16,
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.08,
+        shadowRadius: 8,
+        elevation: 4,
+        borderWidth: 1,
+        borderColor: "#E5E7EB",
+    },
+    titleRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+    },
+    storeName: {
+        fontSize: 20,
+        fontWeight: "900",
+        color: "#111827",
+    },
+    ratingBox: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "#FEF3C7",
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+    },
+    starIcon: {
+        marginRight: 4,
+    },
+    ratingText: {
+        fontSize: 11,
+        fontWeight: "800",
+        color: "#111827",
+    },
+    reviewsCount: {
+        fontSize: 10,
+        color: "#6B7280",
+        marginLeft: 2,
+        fontWeight: "500",
+    },
+    categoriesText: {
+        fontSize: 12,
+        fontWeight: "600",
+        color: "#6B7280",
+        marginTop: 4,
+    },
+    bannerMetaRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        marginTop: 12,
+        borderTopWidth: 1,
+        borderTopColor: "#F3F4F6",
+        paddingTop: 12,
+        gap: 12,
+    },
+    badgeItem: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+    },
+    badgeText: {
+        fontSize: 11,
+        fontWeight: "700",
+        color: "#374151",
+    },
+    metaDivider: {
+        width: 1,
+        height: 12,
+        backgroundColor: "#D1D5DB",
+    },
+    noticeBox: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "#F3F4F6",
+        padding: 8,
+        borderRadius: 8,
+        marginTop: 12,
+        gap: 6,
+    },
+    noticeText: {
+        fontSize: 10,
+        fontWeight: "600",
+        color: "#4B5563",
+        flex: 1,
+    },
+    sectionHeader: {
+        fontSize: 16,
+        fontWeight: "800",
+        color: "#111827",
+        marginHorizontal: 16,
+        marginTop: 22,
+        marginBottom: 12,
+    },
+    twoColumnGrid: {
+        flexDirection: "row",
+        flexWrap: "wrap",
+        paddingHorizontal: 16,
+        justifyContent: "space-between",
+        gap: 10,
+    },
+    productCard: {
+        width: cardWidth,
+        backgroundColor: "#FFFFFF",
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: "#E5E7EB",
+        overflow: "hidden",
+        marginBottom: 10,
+    },
+    productImage: {
+        width: "100%",
+        height: 100,
+        backgroundColor: "#F3F4F6",
+    },
+    productDetails: {
+        padding: 10,
+    },
+    productTitle: {
+        fontSize: 12,
+        fontWeight: "800",
+        color: "#111827",
+    },
+    productDescription: {
+        fontSize: 10,
+        color: "#6B7280",
+        marginTop: 2,
+        lineHeight: 13,
+        height: 26,
+        fontWeight: "500",
+    },
+    priceRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        marginTop: 10,
+    },
+    productPrice: {
+        fontSize: 13,
+        fontWeight: "900",
+        color: "#059669",
+    },
+    addMiniButton: {
+        backgroundColor: "#111827",
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 12,
+    },
+    addMiniButtonText: {
+        fontSize: 10,
+        fontWeight: "800",
+        color: "#FFFFFF",
+    },
+    qtyControlsContainer: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "#F3F4F6",
+        borderRadius: 12,
+        paddingHorizontal: 4,
+        paddingVertical: 2,
+        borderWidth: 1,
+        borderColor: "#E5E7EB",
+    },
+    qtyMinButton: {
+        paddingHorizontal: 6,
+    },
+    qtyAddButton: {
+        paddingHorizontal: 6,
+    },
+    qtyControlText: {
+        fontSize: 12,
+        fontWeight: "900",
+        color: "#111827",
+    },
+    qtyTextLabel: {
+        fontSize: 11,
+        fontWeight: "800",
+        color: "#111827",
+        paddingHorizontal: 4,
+    },
+    customOptionsButton: {
+        marginTop: 8,
+        borderWidth: 1,
+        borderColor: "#10B981",
+        borderRadius: 8,
+        paddingVertical: 4,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    customOptionsButtonText: {
+        fontSize: 9,
+        fontWeight: "700",
+        color: "#047857",
+    },
+    floatingCartContainer: {
+        position: "absolute",
+        bottom: 16,
+        left: 16,
+        right: 16,
+        backgroundColor: "#111827",
+        borderRadius: 16,
+        padding: 12,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.25,
+        shadowRadius: 10,
+        elevation: 8,
+    },
+    basketStats: {
+        flexDirection: "row",
+        alignItems: "center",
+    },
+    basketBadge: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        backgroundColor: "#10B981",
+        alignItems: "center",
+        justifyContent: "center",
+        marginRight: 10,
+    },
+    basketBadgeText: {
+        fontSize: 11,
+        fontWeight: "900",
+        color: "#000000",
+    },
+    basketTitle: {
+        fontSize: 10,
+        fontWeight: "700",
+        color: "#D1D5DB",
+    },
+    basketPriceText: {
+        fontSize: 13,
+        fontWeight: "900",
+        color: "#FFFFFF",
+    },
+    basketActionButton: {
+        backgroundColor: "#10B981",
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderRadius: 10,
+    },
+    basketActionButtonText: {
+        fontSize: 12,
+        fontWeight: "900",
+        color: "#000000",
+    },
+});

@@ -1,0 +1,253 @@
+/**
+ * app/(client)/customize.tsx
+ * Screen C: The Product Customization Modifiers
+ * Handles selection state of checkbox/radio options with live price accumulation.
+ */
+
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { ArrowLeft, Check } from "lucide-react-native";
+import React, { useEffect, useState } from "react";
+import { Alert, Image, SafeAreaView, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { useDispatch, useSelector } from "react-redux";
+import { addToCart, selectStores } from "../../../../src/store/store";
+
+export default function CustomizationScreen() {
+  const router = useRouter();
+  const dispatch = useDispatch();
+  const { storeId, itemId } = useLocalSearchParams<{ storeId: string; itemId: string }>();
+
+  // Use robust matching to defend against both _id and id schemas
+  const store = useSelector(selectStores).find((s) => s._id === storeId || s.id === storeId);
+  const product = store?.menu.find((m) => m._id === itemId || m.id === itemId);
+
+  const [choices, setChoices] = useState<{ [groupName: string]: { [valName: string]: { name: string; price: number } } }>({});
+
+  useEffect(() => {
+    if (product?.options) {
+      const initialChoices: typeof choices = {};
+      product.options.forEach((opt) => {
+        // FIX: Extract key safely using groupName from your MongoDB schema profile
+        const groupKey = opt.groupName || opt.name;
+        if (!groupKey) return;
+
+        if (opt.type === "RADIO" && opt.values && opt.values.length > 0) {
+          initialChoices[groupKey] = { [opt.values[0].name]: { name: opt.values[0].name, price: opt.values[0].price } };
+        } else {
+          initialChoices[groupKey] = {};
+        }
+      });
+      setChoices(initialChoices);
+    }
+  }, [product]);
+
+  if (!store || !product) {
+    return (
+      <SafeAreaView style={styles.center}>
+        <Text style={styles.errorText}>Product mismatch sequence errors encountered.</Text>
+      </SafeAreaView>
+    );
+  }
+
+  // Unified selection handler used by both radio inputs and checkboxes
+  const handleSelect = (groupName: string, type: "RADIO" | "CHECKBOX", name: string, price: number) => {
+    const currentGroup = { ...choices[groupName] };
+    if (type === "RADIO") {
+      setChoices(prev => ({ ...prev, [groupName]: { [name]: { name, price } } }));
+    } else {
+      if (currentGroup[name]) {
+        delete currentGroup[name];
+      } else {
+        currentGroup[name] = { name, price };
+      }
+      setChoices(prev => ({ ...prev, [groupName]: currentGroup }));
+    }
+  };
+
+  const extraPrice = Object.values(choices).reduce((sum, g) => sum + Object.values(g).reduce((s, item) => s + item.price, 0), 0);
+  const finalPrice = product.price + extraPrice;
+
+  const handleCommit = () => {
+    const selectedOptions = Object.keys(choices).map(key => ({
+      groupName: key,
+      selected: Object.values(choices[key])
+    }));
+
+    dispatch(addToCart({
+      merchantId: store._id || store.id,
+      item: {
+        productId: product._id || product.id,
+        name: product.name,
+        price: finalPrice,
+        quantity: 1,
+        selectedOptions
+      }
+    }));
+
+    Alert.alert("Success", "Customization pushed successfully.", [{ text: "OK", onPress: () => router.back() }]);
+  };
+
+  return (
+    <SafeAreaView style={styles.safeContainer}>
+
+      {/* Header bar */}
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+          <ArrowLeft size={18} color="#111827" />
+        </TouchableOpacity>
+        <View style={styles.headerTitleContainer}>
+          <Text style={styles.headerTitle}>Customize Item</Text>
+          <Text style={styles.headerSubtitle}>{store.name}</Text>
+        </View>
+        <View style={{ width: 36 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scrollPadding} showsVerticalScrollIndicator={false}>
+
+        {/* Item Banner Card */}
+        <View style={styles.itemCard}>
+          {product.image && <Image source={{ uri: product.image }} style={styles.itemImage} />}
+          <View style={styles.itemTextContainer}>
+            <Text style={styles.itemName}>{product.name}</Text>
+            <Text style={styles.itemDesc}>{product.description}</Text>
+            <Text style={styles.basePriceTag}>Base price: {product.price.toFixed(2)} €</Text>
+          </View>
+        </View>
+
+        {/* Option Sections mapping options */}
+        {product.options && product.options.map((opt) => {
+          // FIX: Align lookup identifiers to look for groupName from state profile
+          const groupKey = opt.groupName || opt.name;
+          if (!groupKey) return null;
+
+          const optSelections = Object.values(choices[groupKey] || {});
+          return (
+            <View key={groupKey} style={styles.optionSectionCard}>
+              <View style={styles.headingBlock}>
+                <Text style={styles.optionHeading}>{groupKey}</Text>
+                <View style={styles.requirementBadge}>
+                  <Text style={styles.badgeTextSmall}>
+                    {opt.type === "RADIO" ? "Required" : "Optional"}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.optionsList}>
+                {opt.values && opt.values.map((val) => {
+                  const isChecked = optSelections.some(sel => sel.name === val.name);
+                  return (
+                    <TouchableOpacity
+                      key={val.name}
+                      style={[styles.rowChoice, isChecked && styles.rowChoiceSelected]}
+                      onPress={() => handleSelect(groupKey, opt.type, val.name, val.price)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.choiceLeftCol}>
+                        {opt.type === "RADIO" ? (
+                          <View style={[styles.radioButtonShell, isChecked && styles.radioButtonSelectedShadow]}>
+                            {isChecked && <View style={styles.radioButtonCore} />}
+                          </View>
+                        ) : (
+                          <View style={[styles.checkboxButtonShell, isChecked && styles.checkboxButtonSelected]}>
+                            {isChecked && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
+                          </View>
+                        )}
+                        <Text style={[styles.choiceLabel, isChecked && styles.choiceLabelSelected]}>
+                          {val.name}
+                        </Text>
+                      </View>
+
+                      <Text style={[styles.priceTagModifier, isChecked && styles.priceTagModifierSelected]}>
+                        {val.price > 0 ? `+ ${val.price.toFixed(2)} €` : "Free"}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          );
+        })}
+
+        {/* Real-time reactive price summary details */}
+        <View style={styles.summaryBreakdownCard}>
+          <Text style={styles.summaryTitle}>Receipt Overview</Text>
+          <View style={styles.summarizedLine}>
+            <Text style={styles.summaryLabel}>Base Recipe price</Text>
+            <Text style={styles.summaryValue}>{product.price.toFixed(2)} €</Text>
+          </View>
+          {extraPrice > 0 && (
+            <View style={styles.summarizedLine}>
+              <Text style={styles.summaryLabel}>Chosen Customizations</Text>
+              <Text style={styles.summaryValue}>+ {extraPrice.toFixed(2)} €</Text>
+            </View>
+          )}
+          <View style={[styles.summarizedLine, styles.emphasizedLine]}>
+            <Text style={styles.extremeLabel}>Accumulated Total</Text>
+            <Text style={styles.extremeValue}>{finalPrice.toFixed(2)} €</Text>
+          </View>
+        </View>
+
+      </ScrollView>
+
+      {/* CTA Bottom trigger to complete customization */}
+      <View style={styles.ctaBottomContainer}>
+        <TouchableOpacity
+          style={styles.bigActionButton}
+          onPress={handleCommit}
+          activeOpacity={0.9}
+        >
+          <Text style={styles.bigActionButtonText}>
+            Confirm & Add to Basket ({finalPrice.toFixed(2)} €)
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeContainer: { flex: 1, backgroundColor: "#F9FAFB" },
+  center: { flex: 1, justifyContent: "center", alignItems: "center" },
+  errorText: { color: "#EF4444", fontWeight: "600" },
+  header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, height: 56, borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
+  backButton: { width: 36, height: 36, justifyContent: "center" },
+  headerTitleContainer: { flex: 1, alignItems: "center" },
+  headerTitle: { fontSize: 16, fontWeight: "700", color: "#111827" },
+  headerSubtitle: { fontSize: 12, color: "#6B7280" },
+  scrollPadding: { padding: 16 },
+  itemCard: { flexDirection: "row", backgroundColor: "#FFFFFF", borderRadius: 12, padding: 12, marginBottom: 16, borderWidth: 1, borderColor: "#E5E7EB" },
+  itemImage: { width: 80, height: 80, borderRadius: 8, marginRight: 12, backgroundColor: "#F3F4F6" },
+  itemTextContainer: { flex: 1, justifyContent: "center" },
+  itemName: { fontSize: 16, fontWeight: "700", color: "#111827", marginBottom: 4 },
+  itemDesc: { fontSize: 13, color: "#6B7280", marginBottom: 6 },
+  basePriceTag: { fontSize: 13, fontWeight: "600", color: "#10B981" },
+  optionSectionCard: { backgroundColor: "#FFFFFF", borderRadius: 12, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: "#E5E7EB" },
+  headingBlock: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+  optionHeading: { fontSize: 15, fontWeight: "700", color: "#111827" },
+  requirementBadge: { backgroundColor: "#F3F4F6", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  badgeTextSmall: { fontSize: 11, fontWeight: "500", color: "#4B5563" },
+  optionsList: { gap: 8 },
+  rowChoice: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 12, borderRadius: 8, borderWidth: 1, borderColor: "#E5E7EB" },
+  rowChoiceSelected: { borderColor: "#10B981", backgroundColor: "#F0FDF4" },
+  choiceLeftCol: { flexDirection: "row", alignItems: "center", gap: 10 },
+  radioButtonShell: { width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: "#D1D5DB", justifyContent: "center", alignItems: "center" },
+  radioButtonSelectedShadow: { borderColor: "#10B981" },
+  radioButtonCore: { width: 10, height: 10, borderRadius: 5, backgroundColor: "#10B981" },
+  checkboxButtonShell: { width: 18, height: 18, borderRadius: 4, borderWidth: 2, borderColor: "#D1D5DB", justifyContent: "center", alignItems: "center" },
+  checkboxButtonSelected: { borderColor: "#10B981", backgroundColor: "#10B981" },
+  choiceLabel: { fontSize: 14, color: "#374151" },
+  choiceLabelSelected: { fontWeight: "500", color: "#111827" },
+  priceTagModifier: { fontSize: 13, color: "#6B7280" },
+  priceTagModifierSelected: { fontWeight: "600", color: "#10B981" },
+  summaryBreakdownCard: { backgroundColor: "#FFFFFF", borderRadius: 12, padding: 16, marginBottom: 24, borderWidth: 1, borderColor: "#E5E7EB" },
+  summaryTitle: { fontSize: 14, fontWeight: "700", color: "#111827", marginBottom: 12 },
+  summarizedLine: { flexDirection: "row", justifyContent: "space-between", marginBottom: 8 },
+  summaryLabel: { fontSize: 13, color: "#6B7280" },
+  summaryValue: { fontSize: 13, color: "#374151", fontWeight: "500" },
+  emphasizedLine: { borderTopWidth: 1, borderTopColor: "#E5E7EB", paddingTop: 8, marginTop: 4 },
+  extremeLabel: { fontSize: 14, fontWeight: "700", color: "#111827" },
+  extremeValue: { fontSize: 16, fontWeight: "800", color: "#10B981" },
+  ctaBottomContainer: { padding: 16, backgroundColor: "#FFFFFF", borderTopWidth: 1, borderTopColor: "#E5E7EB" },
+  bigActionButton: { backgroundColor: "#10B981", paddingVertical: 14, borderRadius: 10, alignItems: "center" },
+  bigActionButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" }
+});

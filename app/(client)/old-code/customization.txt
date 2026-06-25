@@ -1,0 +1,526 @@
+/**
+ * app/(client)/customization.tsx
+ * Product Customization Screen
+ *
+ * Dynamically parses product options and value types (CHECKBOX vs RADIO)
+ * to accumulate extra price metrics prior to basket synchronization.
+ */
+
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { Check, ChevronLeft, ShoppingBag } from "lucide-react-native";
+import React, { useEffect, useState } from "react";
+import {
+  Alert,
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
+} from "react-native";
+import { useDispatch, useSelector } from "react-redux";
+import { translations } from "../../../../src/i18n";
+import {
+  addToCart,
+  SelectedOptionGroup,
+  SelectedOptionVal,
+  selectLanguage,
+  selectStores,
+  TraditionalMenuItem,
+  TraditionalStore
+} from "../../../../src/store/store";
+import { THEME } from "../../../../src/theme";
+
+export default function CustomizationScreen() {
+  const router = useRouter();
+  const dispatch = useDispatch();
+  const { storeId, itemId } = useLocalSearchParams<{ storeId: string; itemId: string }>();
+  const stores = useSelector(selectStores);
+  const lang = useSelector(selectLanguage);
+  const t = translations[lang];
+
+  const [store, setStore] = useState<TraditionalStore | null>(null);
+  const [product, setProduct] = useState<TraditionalMenuItem | null>(null);
+
+  // Tracks active user selections: { [groupName: string]: { [optionValueName: string]: SelectedOptionVal } }
+  const [choices, setChoices] = useState<{
+    [groupName: string]: { [valName: string]: SelectedOptionVal };
+  }>({});
+
+  // 1. Locate Store and MenuItem inside Database
+  useEffect(() => {
+    if (storeId && itemId) {
+      const activeStore = stores.find((s) => s.id === storeId);
+      if (activeStore) {
+        setStore(activeStore);
+        const activeItem = activeStore.menu.find((m) => m.id === itemId);
+        if (activeItem) {
+          setProduct(activeItem);
+
+          // Prime default selections for standard RADIO inputs
+          const initialChoices: typeof choices = {};
+          activeItem.options?.forEach((opt) => {
+            if (opt.type === "RADIO" && opt.values.length > 0) {
+              const firstVal = opt.values[0];
+              initialChoices[opt.name] = {
+                [firstVal.name]: { name: firstVal.name, price: firstVal.price }
+              };
+            } else {
+              initialChoices[opt.name] = {};
+            }
+          });
+          setChoices(initialChoices);
+        }
+      }
+    }
+  }, [storeId, itemId, stores]);
+
+  if (!store || !product) {
+    return (
+      <SafeAreaView style={styles.centerContainer}>
+        <Text style={styles.errorText}>No product mapping found matching parameters.</Text>
+        <TouchableOpacity style={styles.backBtnFlat} onPress={() => router.back()}>
+          <Text style={styles.backBtnText}>RETURN HOME</Text>
+        </TouchableOpacity>
+      </SafeAreaView>
+    );
+  }
+
+  // Handle choice triggers based on option type
+  const handleToggleOption = (
+    groupName: string,
+    type: "RADIO" | "CHECKBOX",
+    valueName: string,
+    valPrice: number
+  ) => {
+    setChoices((prev) => {
+      const currentGroupChoices = { ...prev[groupName] };
+
+      if (type === "RADIO") {
+        // Enforce single-choice restriction
+        return {
+          ...prev,
+          [groupName]: {
+            [valueName]: { name: valueName, price: valPrice }
+          }
+        };
+      } else {
+        // Enforce multi-choice triggers for CHECKBOX
+        if (currentGroupChoices[valueName]) {
+          delete currentGroupChoices[valueName];
+        } else {
+          currentGroupChoices[valueName] = { name: valueName, price: valPrice };
+        }
+        return {
+          ...prev,
+          [groupName]: currentGroupChoices
+        };
+      }
+    });
+  };
+
+  // 2. Accumulate Extra Prices Live
+  const getSelectedOptionsPriceAccumulated = () => {
+    let extraSum = 0;
+    Object.values(choices).forEach((groupMap) => {
+      Object.values(groupMap).forEach((val) => {
+        extraSum += val.price;
+      });
+    });
+    return extraSum;
+  };
+
+  const extraPricesSum = getSelectedOptionsPriceAccumulated();
+  const calculatedTotalPricePerUnit = product.price + extraPricesSum;
+
+  // Compile option list to push to basket
+  const handleAddToBasket = () => {
+    const selectedGroupPayload: SelectedOptionGroup[] = Object.keys(choices).map((grpName) => {
+      return {
+        groupName: grpName,
+        selected: Object.values(choices[grpName])
+      };
+    });
+
+    dispatch(
+      addToCart({
+        storeId: store.id,
+        storeName: store.name,
+        storeNeighborhood: store.neighborhood,
+        item: product,
+        selectedOptions: selectedGroupPayload
+      })
+    );
+
+    Alert.alert(
+      "Added to Basket",
+      `${product.name} customized successfully. Returned to local merchant counter.`,
+      [{ text: "OK", onPress: () => router.push("/(client)/home") }]
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.safeContainer}>
+      {/* Visual Navigation Bar */}
+      <View style={styles.navBar}>
+        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+          <ChevronLeft size={20} color="#000000" />
+        </TouchableOpacity>
+        <Text style={styles.navTitle}>{t.customization}</Text>
+        <View style={{ width: 32 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {/* Product Visual Header Block */}
+        <View style={styles.productBanner}>
+          <Text style={styles.productBadge}>{store.name}</Text>
+          <Text style={styles.productTitle}>{lang === "AR" ? product.nameAr : product.name}</Text>
+          <Text style={styles.productDesc}>{product.description}</Text>
+          <View style={styles.priceTag}>
+            <Text style={styles.priceTagLabel}>BASE PRICE:</Text>
+            <Text style={styles.priceTagValue}>{product.price} MAD (DH)</Text>
+          </View>
+        </View>
+
+        {/* Traditional Options Multi/Single Rendering block */}
+        <View style={styles.optionsSection}>
+          <Text style={styles.sectionHeading}>{t.chooseOptions}</Text>
+
+          {(!product.options || product.options.length === 0) && (
+            <Text style={styles.noOptionsTxt}>This specialty features standard configurations only.</Text>
+          )}
+
+          {product.options?.map((opt) => (
+            <View key={opt.name} style={styles.optionGroupCard}>
+              <View style={styles.optHeaderRow}>
+                <Text style={styles.optGroupName}>{opt.name}</Text>
+                <View style={styles.typeBadge}>
+                  <Text style={styles.typeBadgeText}>{opt.type}</Text>
+                </View>
+              </View>
+
+              <View style={styles.valuesList}>
+                {opt.values.map((val) => {
+                  const isChecked = !!choices[opt.name]?.[val.name];
+                  return (
+                    <TouchableOpacity
+                      key={val.name}
+                      style={[styles.valueRow, isChecked && styles.valueRowActive]}
+                      onPress={() => handleToggleOption(opt.name, opt.type, val.name, val.price)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.selectionIndicator}>
+                        {opt.type === "RADIO" ? (
+                          <View style={[styles.circleDot, isChecked && styles.circleDotActive]} />
+                        ) : (
+                          <View style={[styles.boxCheck, isChecked && styles.boxCheckActive]}>
+                            {isChecked && <Check size={12} color="#FFFFFF" />}
+                          </View>
+                        )}
+                        <Text style={styles.valueName}>{val.name}</Text>
+                      </View>
+                      <Text style={styles.valExtraPrice}>
+                        {val.price > 0 ? `+${val.price} DH` : "Included"}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {/* Sizable Action Area */}
+        <View style={styles.summaryCard}>
+          <View style={styles.summaryRow}>
+            <Text style={styles.summaryLabel}>{t.totalPrice}</Text>
+            <Text style={styles.summaryPrice}>{calculatedTotalPricePerUnit} MAD</Text>
+          </View>
+
+          <TouchableOpacity
+            style={styles.addCartBtn}
+            onPress={handleAddToBasket}
+            activeOpacity={0.8}
+          >
+            <ShoppingBag size={18} color="#000000" />
+            <Text style={styles.addCartBtnText}>{t.addToCart.toUpperCase()}</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeContainer: {
+    flex: 1,
+    backgroundColor: THEME.colors.background,
+  },
+  centerContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: THEME.colors.background,
+    padding: THEME.spacing.lg,
+  },
+  errorText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: THEME.colors.error,
+    textAlign: "center",
+    marginBottom: THEME.spacing.lg,
+  },
+  backBtnFlat: {
+    backgroundColor: "#FFFFFF",
+    borderWidth: 2,
+    borderColor: "#000000",
+    paddingVertical: THEME.spacing.sm,
+    paddingHorizontal: THEME.spacing.lg,
+    borderRadius: THEME.borderRadius.md,
+  },
+  backBtnText: {
+    fontSize: 12,
+    fontWeight: "900",
+    color: "#000000",
+  },
+  navBar: {
+    height: 56,
+    borderBottomWidth: 4,
+    borderColor: "#000000",
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: THEME.spacing.lg,
+  },
+  backButton: {
+    padding: 6,
+    borderWidth: 2,
+    borderColor: "#000000",
+    borderRadius: THEME.borderRadius.md,
+    backgroundColor: THEME.colors.warningBg,
+  },
+  navTitle: {
+    fontSize: 15,
+    fontWeight: "950",
+    color: "#000000",
+    textTransform: "uppercase",
+  },
+  scrollContent: {
+    padding: THEME.spacing.md,
+    paddingBottom: 150,
+  },
+  productBanner: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: THEME.borderRadius.xl,
+    borderWidth: 3,
+    borderColor: "#000000",
+    padding: THEME.spacing.md,
+    shadowColor: "#000000",
+    shadowOffset: { width: 3, height: 3 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    marginBottom: THEME.spacing.lg,
+  },
+  productBadge: {
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.5,
+    backgroundColor: THEME.colors.successBg,
+    borderColor: THEME.colors.primary,
+    borderWidth: 1,
+    paddingHorizontal: THEME.spacing.sm,
+    paddingVertical: 2,
+    borderRadius: THEME.borderRadius.sm,
+    alignSelf: "flex-start",
+    color: THEME.colors.primaryDark,
+    marginBottom: THEME.spacing.sm,
+  },
+  productTitle: {
+    fontSize: 18,
+    fontWeight: "900",
+    color: "#000000",
+  },
+  productDesc: {
+    fontSize: 11,
+    color: THEME.colors.textSecondary,
+    fontWeight: "550",
+    marginTop: 4,
+    lineHeight: 14,
+  },
+  priceTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: THEME.spacing.md,
+    borderTopWidth: 1,
+    paddingTop: THEME.spacing.sm,
+    borderColor: THEME.colors.border,
+  },
+  priceTagLabel: {
+    fontSize: 10,
+    fontWeight: "900",
+    color: THEME.colors.textSecondary,
+    marginRight: 4,
+  },
+  priceTagValue: {
+    fontSize: 14,
+    fontWeight: "950",
+    color: THEME.colors.secondary,
+  },
+  optionsSection: {
+    gap: THEME.spacing.md,
+    marginBottom: THEME.spacing.xl,
+  },
+  sectionHeading: {
+    fontSize: 14,
+    fontWeight: "900",
+    color: "#000000",
+    textTransform: "uppercase",
+    marginBottom: THEME.spacing.xs,
+  },
+  noOptionsTxt: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: THEME.colors.textLight,
+    fontStyle: "italic",
+  },
+  optionGroupCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: THEME.borderRadius.lg,
+    borderWidth: 2,
+    borderColor: "#000000",
+    padding: THEME.spacing.md,
+  },
+  optHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: 1.5,
+    borderColor: THEME.colors.border,
+    paddingBottom: THEME.spacing.sm,
+    marginBottom: THEME.spacing.sm,
+  },
+  optGroupName: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: "#000000",
+  },
+  typeBadge: {
+    backgroundColor: "#F3F4F6",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: THEME.borderRadius.xs,
+    borderWidth: 1,
+    borderColor: THEME.colors.textLight,
+  },
+  typeBadgeText: {
+    fontSize: 8,
+    fontWeight: "950",
+    color: THEME.colors.textSecondary,
+  },
+  valuesList: {
+    gap: THEME.spacing.sm,
+  },
+  valueRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#F9FAFB",
+    padding: THEME.spacing.sm,
+    borderRadius: THEME.borderRadius.md,
+    borderWidth: 1,
+    borderColor: THEME.colors.border,
+  },
+  valueRowActive: {
+    borderWidth: 1.5,
+    borderColor: "#000000",
+    backgroundColor: "#FFFFFF",
+  },
+  selectionIndicator: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  circleDot: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: THEME.colors.textLight,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: THEME.spacing.sm,
+  },
+  circleDotActive: {
+    borderColor: THEME.colors.secondary,
+    backgroundColor: THEME.colors.secondary,
+  },
+  boxCheck: {
+    width: 16,
+    height: 16,
+    borderRadius: 4,
+    borderWidth: 2,
+    borderColor: THEME.colors.textLight,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: THEME.spacing.sm,
+  },
+  boxCheckActive: {
+    borderColor: THEME.colors.primary,
+    backgroundColor: THEME.colors.primary,
+  },
+  valueName: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#000000",
+  },
+  valExtraPrice: {
+    fontSize: 11,
+    fontWeight: "900",
+    color: THEME.colors.textSecondary,
+  },
+  summaryCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: THEME.borderRadius.xl,
+    borderWidth: 3,
+    borderColor: "#000000",
+    padding: THEME.spacing.md,
+    shadowColor: "#000000",
+    shadowOffset: { width: 3, height: 3 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    marginTop: THEME.spacing.md,
+  },
+  summaryRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: THEME.spacing.md,
+  },
+  summaryLabel: {
+    fontSize: 12,
+    fontWeight: "900",
+    color: THEME.colors.textSecondary,
+  },
+  summaryPrice: {
+    fontSize: 18,
+    fontWeight: "950",
+    color: THEME.colors.secondary,
+  },
+  addCartBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: THEME.colors.primaryLight,
+    paddingVertical: THEME.spacing.md,
+    borderRadius: THEME.borderRadius.lg,
+    borderWidth: 2,
+    borderColor: "#000000",
+  },
+  addCartBtnText: {
+    fontSize: 11,
+    fontWeight: "950",
+    color: "#000000",
+    marginLeft: 6,
+    letterSpacing: 0.5,
+  }
+});

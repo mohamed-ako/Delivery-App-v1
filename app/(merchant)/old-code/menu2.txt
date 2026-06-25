@@ -1,0 +1,730 @@
+import * as ImagePicker from "expo-image-picker";
+import { AlertTriangle, CheckCircle2, Clock, Edit2, Image as ImageIcon, Layers, Percent, Plus, Trash2, XCircle } from "lucide-react-native";
+import React, { useEffect, useState } from "react";
+import { Alert, FlatList, Image, Modal, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { useDispatch, useSelector } from "react-redux";
+import { addProductToMenuThunk, deleteProductFromMenuThunk, updateProductInMenuThunk } from "../../src/store/merchantSlice";
+import { AppDispatch, RootState } from "../../src/store/store";
+
+// Simple unique ID generator
+const generateId = () => {
+    return Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
+};
+
+interface CustomOptionValue {
+    name: string;
+    price: number;
+}
+
+interface ProductCustomizationField {
+    id: string;
+    groupName: string;
+    type: 'RADIO' | 'CHECKBOX';
+    items: CustomOptionValue[];
+}
+
+export default function MenuManagementView() {
+    const dispatch = useDispatch<AppDispatch>();
+    const currentUser = useSelector((state: RootState) => state.auth.user) || { id: "dev_sandbox_merchant" };
+    const myStore = useSelector((state: RootState) => state.merchant.stores.find(s => s.ownerId === currentUser.id));
+
+    const [editingProductId, setEditingProductId] = useState<string | null>(null);
+
+    // Product fields
+    const [name, setName] = useState("");
+    const [price, setPrice] = useState("");
+    const [description, setDescription] = useState("");
+    const [selectedImageUri, setSelectedImageUri] = useState<string | null>(null);
+    const [existingImageFilename, setExistingImageFilename] = useState("");
+
+    // Discount
+    const [showDiscount, setShowDiscount] = useState(false);
+    const [oldPrice, setOldPrice] = useState("");
+
+    // Availability
+    const [isAlwaysAvailable, setIsAlwaysAvailable] = useState(true);
+    const [availableFromTime, setAvailableFromTime] = useState("08:00");
+    const [availableUntilTime, setAvailableUntilTime] = useState("23:00");
+
+    // Options
+    const [options, setOptions] = useState<ProductCustomizationField[]>([]);
+    const [newGroupTitle, setNewGroupTitle] = useState("");
+    const [newGroupIsRequired, setNewGroupIsRequired] = useState(false);
+    const [newGroupIsMultiSelect, setNewGroupIsMultiSelect] = useState(false);
+    const [newItemName, setNewItemName] = useState("");
+    const [newItemPrice, setNewItemPrice] = useState("");
+
+    // Categories (tags)
+    const [categories, setCategories] = useState<string[]>(['standard', 'pizza', 'drinks', 'desserts']);
+    const [selectedCategory, setSelectedCategory] = useState<string>('standard');
+    const [showCategoryModal, setShowCategoryModal] = useState(false);
+    const [newCategoryName, setNewCategoryName] = useState("");
+
+    // Load existing categories from store menu tags
+    useEffect(() => {
+        if (myStore && myStore.menu) {
+            const allTags = myStore.menu.flatMap(item => item.tags || []);
+            const uniqueTags = Array.from(new Set(allTags));
+            if (uniqueTags.length > 0) {
+                setCategories(uniqueTags);
+            }
+        }
+    }, [myStore]);
+
+    const resetFormState = () => {
+        setEditingProductId(null);
+        setName("");
+        setPrice("");
+        setDescription("");
+        setSelectedImageUri(null);
+        setExistingImageFilename("");
+        setShowDiscount(false);
+        setOldPrice("");
+        setIsAlwaysAvailable(true);
+        setAvailableFromTime("08:00");
+        setAvailableUntilTime("23:00");
+        setOptions([]);
+        setNewGroupTitle("");
+        setNewGroupIsRequired(false);
+        setNewGroupIsMultiSelect(false);
+        setNewItemName("");
+        setNewItemPrice("");
+        setSelectedCategory('standard');
+    };
+
+    // ===== Image Picker =====
+    const handlePickImage = async () => {
+        const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permissionResult.granted) {
+            Alert.alert("Permission Required", "Access to storage permissions is required.");
+            return;
+        }
+        const result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ImagePicker.MediaTypeOptions.Images,
+            allowsEditing: true,
+            aspect: [1, 1],
+            quality: 0.8,
+        });
+        if (!result.canceled && result.assets && result.assets[0].uri) {
+            setSelectedImageUri(result.assets[0].uri);
+        }
+    };
+
+    // ===== Options Management =====
+    const handleAddOptionsGroup = () => {
+        if (!newGroupTitle.trim()) {
+            Alert.alert("Input Needed", "Please fill out an options structure group header label.");
+            return;
+        }
+
+        if (options.some(g => g.groupName.toLowerCase() === newGroupTitle.trim().toLowerCase())) {
+            Alert.alert("Duplicate", "An option group with this name already exists.");
+            return;
+        }
+
+        let determinedType: 'RADIO' | 'CHECKBOX' = 'RADIO';
+        if (newGroupIsRequired && newGroupIsMultiSelect) determinedType = 'CHECKBOX';
+        else if (newGroupIsRequired) determinedType = 'RADIO';
+        else if (newGroupIsMultiSelect) determinedType = 'CHECKBOX';
+
+        const freshGroup: ProductCustomizationField = {
+            id: generateId(),
+            groupName: newGroupTitle.trim(),
+            type: determinedType,
+            items: []
+        };
+
+        setOptions([...options, freshGroup]);
+        setNewGroupTitle("");
+        setNewGroupIsRequired(false);
+        setNewGroupIsMultiSelect(false);
+    };
+
+    const handleRemoveOptionsGroup = (groupId: string) => {
+        Alert.alert(
+            "Remove Option Group",
+            "This will remove the entire option group and all its items. Continue?",
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Remove",
+                    style: "destructive",
+                    onPress: () => setOptions(options.filter(group => group.id !== groupId))
+                }
+            ]
+        );
+    };
+
+    const handleAddItemToGroup = (groupId: string) => {
+        if (!newItemName.trim() || !newItemPrice.trim()) {
+            Alert.alert("Input Needed", "Item modifier elements require designated title structures and adjustment weights.");
+            return;
+        }
+
+        const parsedPrice = Number(newItemPrice.trim());
+        if (isNaN(parsedPrice)) {
+            Alert.alert("Validation Error", "Price modifier must be a valid number.");
+            return;
+        }
+
+        const group = options.find(g => g.id === groupId);
+        if (group && group.items.some(item => item.name.toLowerCase() === newItemName.trim().toLowerCase())) {
+            Alert.alert("Duplicate", "An option with this name already exists in this group.");
+            return;
+        }
+
+        setOptions(options.map(group => {
+            if (group.id === groupId) {
+                return {
+                    ...group,
+                    items: [...group.items, { name: newItemName.trim(), price: parsedPrice }]
+                };
+            }
+            return group;
+        }));
+        setNewItemName("");
+        setNewItemPrice("");
+    };
+
+    const handleRemoveItemFromGroup = (groupId: string, itemIndex: number) => {
+        setOptions(options.map(group => {
+            if (group.id === groupId) {
+                const updatedItems = group.items.filter((_, index) => index !== itemIndex);
+                return {
+                    ...group,
+                    items: updatedItems
+                };
+            }
+            return group;
+        }));
+    };
+
+    // ===== Category Management =====
+    const handleAddCategory = () => {
+        if (!newCategoryName.trim()) {
+            Alert.alert("Input Needed", "Please enter a category name.");
+            return;
+        }
+        if (categories.includes(newCategoryName.trim())) {
+            Alert.alert("Duplicate", "This category already exists.");
+            return;
+        }
+        setCategories([...categories, newCategoryName.trim()]);
+        setSelectedCategory(newCategoryName.trim());
+        setNewCategoryName("");
+        setShowCategoryModal(false);
+    };
+
+    // ===== Edit Product =====
+    const startEditingProduct = (item: any) => {
+        setEditingProductId(item._id || item.id);
+        setName(item.name);
+        setPrice(String(item.price));
+        setDescription(item.description || "");
+        setExistingImageFilename(item.image || "");
+        setSelectedImageUri(null);
+        setShowDiscount(item.showDiscount || false);
+        setOldPrice(item.oldPrice ? String(item.oldPrice) : "");
+        setIsAlwaysAvailable(item.isAlwaysAvailable !== undefined ? item.isAlwaysAvailable : true);
+        setAvailableFromTime(item.availableFromTime || "08:00");
+        setAvailableUntilTime(item.availableUntilTime || "23:00");
+
+        if (item.tags && item.tags.length > 0) {
+            setSelectedCategory(item.tags[0]);
+        } else {
+            setSelectedCategory('standard');
+        }
+
+        if (item.options) {
+            const rawOptions = typeof item.options === "string" ? JSON.parse(item.options) : item.options;
+            const normalizedOptions = (rawOptions || []).map((oldGroup: any) => {
+                let type: 'RADIO' | 'CHECKBOX' = 'RADIO';
+                if (oldGroup.type === 'CHECKBOX' || oldGroup.type === 'required-multiple' || oldGroup.type === 'optional-multiple') {
+                    type = 'CHECKBOX';
+                } else if (oldGroup.type === 'RADIO' || oldGroup.type === 'required-single' || oldGroup.type === 'optional-single') {
+                    type = 'RADIO';
+                }
+                if (oldGroup.isRequired && oldGroup.isMultiSelect) type = 'CHECKBOX';
+                else if (oldGroup.isRequired) type = 'RADIO';
+                else if (oldGroup.isMultiSelect) type = 'CHECKBOX';
+
+                return {
+                    id: oldGroup.id || generateId(),
+                    groupName: oldGroup.groupName || oldGroup.title || "Options",
+                    type: type,
+                    items: (oldGroup.items || oldGroup.values || []).map((sub: any) => ({
+                        name: sub.name || "",
+                        price: sub.price !== undefined ? Number(sub.price) : Number(sub.priceModifier) || 0
+                    }))
+                };
+            });
+            setOptions(normalizedOptions);
+        } else {
+            setOptions([]);
+        }
+    };
+
+    const sanitizeOptions = (opts: ProductCustomizationField[]): ProductCustomizationField[] => {
+        return opts.filter(group => group.groupName && group.groupName.trim() !== "" && group.type);
+    };
+
+    // ===== Validate and Save =====
+    const handleSaveOrUpdateProduct = () => {
+        if (!myStore) return;
+        if (!name || !price) {
+            Alert.alert("Validation Error", "Title and Active Base Price parameters cannot be blank.");
+            return;
+        }
+
+        const cleanedOptions = sanitizeOptions(options);
+        if (cleanedOptions.length !== options.length) {
+            Alert.alert("Invalid Options", "Some option groups were missing a name or type and have been removed.");
+            setOptions(cleanedOptions);
+        }
+
+        const formData = new FormData();
+        formData.append("name", name);
+        formData.append("price", price);
+        formData.append("description", description);
+        formData.append("showDiscount", String(showDiscount));
+        formData.append("oldPrice", showDiscount && oldPrice ? oldPrice : "");
+        formData.append("isAlwaysAvailable", String(isAlwaysAvailable));
+        formData.append("availableFromTime", isAlwaysAvailable ? "" : availableFromTime);
+        formData.append("availableUntilTime", isAlwaysAvailable ? "" : availableUntilTime);
+
+        // Transform options structurally once safely
+        const backendOptions = cleanedOptions.map(group => ({
+            groupName: group.groupName.trim(),
+            type: group.type,
+            values: group.items.map(item => ({
+                name: item.name.trim(),
+                price: Number(item.price) || 0
+            }))
+        }));
+        formData.append("options", JSON.stringify(backendOptions));
+
+        const tags = [selectedCategory];
+        formData.append("tags", JSON.stringify(tags));
+
+        if (selectedImageUri) {
+            const filename = selectedImageUri.split("/").pop() || "product.jpg";
+            const match = /\.(\w+)$/.exec(filename);
+            const type = match ? `image/${match[1]}` : `image/jpeg`;
+
+            // Proper payload construction for React Native FormData image field
+            formData.append("image", {
+                uri: selectedImageUri,
+                name: filename,
+                type: type
+            } as any);
+        } else if (editingProductId) {
+            formData.append("image", existingImageFilename);
+        } else {
+            Alert.alert("Validation Error", "Please provide a valid asset configuration photo.");
+            return;
+        }
+
+        const shopIdentifier = myStore.id || (myStore as any)._id;
+
+        if (editingProductId) {
+            dispatch(updateProductInMenuThunk({ shopId: shopIdentifier, productId: editingProductId, formData }))
+                .unwrap()
+                .then(() => {
+                    Alert.alert("Updated", "Product metadata rows altered successfully.");
+                    resetFormState();
+                })
+                .catch((err) => Alert.alert("Error Updating", err));
+        } else {
+            dispatch(addProductToMenuThunk({ shopId: shopIdentifier, formData }))
+                .unwrap()
+                .then(() => {
+                    Alert.alert("Added", "Product appended to menu catalog configuration rows.");
+                    resetFormState();
+                })
+                .catch((err) => Alert.alert("Error Creating", err));
+        }
+    };
+    const handleToggleActiveStatus = (item: any) => {
+        if (!myStore) return;
+        const shopIdentifier = myStore.id || (myStore as any)._id;
+        const productIdentifier = item._id || item.id;
+        const targetNextStatus = item.isAvailable !== false ? "false" : "true";
+
+        const formData = new FormData();
+        formData.append("name", item.name);
+        formData.append("price", String(item.price));
+        formData.append("description", item.description || "");
+        formData.append("image", item.image || "");
+        formData.append("isAvailable", targetNextStatus);
+
+        dispatch(updateProductInMenuThunk({
+            shopId: shopIdentifier,
+            productId: productIdentifier,
+            formData
+        }))
+            .unwrap()
+            .catch((err) => Alert.alert("Status Shift Error", err));
+    };
+
+    const handleDeleteProduct = (productId: string) => {
+        if (!myStore) return;
+        const targetShopId = myStore.id || (myStore as any)._id;
+        Alert.alert("Confirm Discard", "Permanently remove item row configuration sequence?", [
+            { text: "Cancel", style: "cancel" },
+            {
+                text: "Delete", style: "destructive", onPress: () => {
+                    dispatch(deleteProductFromMenuThunk({ shopId: targetShopId, productId }))
+                        .unwrap()
+                        .then(() => Alert.alert("Success", "Catalog segment removed cleanly."))
+                        .catch(err => Alert.alert("Delete Failed", err));
+                }
+            }
+        ]);
+    };
+
+    return (
+        <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 32 }}>
+            <View style={[styles.card, editingProductId ? styles.editingCardBorder : null]}>
+                <Text style={styles.headerTitle}>{editingProductId ? "Modify Existing Product Matrix" : "Add New Menu Item"}</Text>
+
+                {/* Category Selector */}
+                <View style={styles.categoryContainer}>
+                    <Text style={styles.subLabel}>Category</Text>
+                    <TouchableOpacity style={styles.categorySelector} onPress={() => setShowCategoryModal(true)}>
+                        <Text style={styles.categorySelectorText}>{selectedCategory || "Select Category"}</Text>
+                        <Text style={styles.categorySelectorArrow}>▼</Text>
+                    </TouchableOpacity>
+                </View>
+
+                <TextInput style={styles.input} placeholder="Product Title" value={name} onChangeText={setName} placeholderTextColor="#a0aec0" />
+                <TextInput style={styles.input} placeholder="Active Price (DH)" value={price} onChangeText={setPrice} keyboardType="numeric" placeholderTextColor="#a0aec0" />
+                <TextInput style={styles.input} placeholder="Item Description" value={description} onChangeText={setDescription} placeholderTextColor="#a0aec0" />
+
+                <TouchableOpacity style={styles.imagePickerButton} onPress={handlePickImage}>
+                    {selectedImageUri ? (
+                        <Image source={{ uri: selectedImageUri }} style={styles.formImagePreview} />
+                    ) : editingProductId && existingImageFilename ? (
+                        <Image source={{ uri: `https://sip-splinter-velcro.ngrok-free.dev/uploads/${existingImageFilename}` }} style={styles.formImagePreview} />
+                    ) : (
+                        <View style={styles.pickerPlaceholderContainer}>
+                            <ImageIcon size={20} color="#718096" />
+                            <Text style={styles.imagePickerText}>Select Product Photo</Text>
+                        </View>
+                    )}
+                </TouchableOpacity>
+
+                <View style={styles.toggleRow}>
+                    <View style={styles.toggleLabelBlock}>
+                        <Percent size={16} color="#e67e22" />
+                        <Text style={styles.toggleLabelText}>Apply Strike-through Discount</Text>
+                    </View>
+                    <Switch value={showDiscount} onValueChange={setShowDiscount} trackColor={{ true: "#e67e22", false: "#cbd5e0" }} />
+                </View>
+
+                {showDiscount && (
+                    <TextInput style={[styles.input, styles.indentInput]} placeholder="Original Price Before Discount (DH)" value={oldPrice} onChangeText={setOldPrice} keyboardType="numeric" placeholderTextColor="#a0aec0" />
+                )}
+
+                <View style={styles.toggleRow}>
+                    <View style={styles.toggleLabelBlock}>
+                        <Clock size={16} color="#e67e22" />
+                        <Text style={styles.toggleLabelText}>Available 24/7 Always</Text>
+                    </View>
+                    <Switch value={isAlwaysAvailable} onValueChange={setIsAlwaysAvailable} trackColor={{ true: "#e67e22", false: "#cbd5e0" }} />
+                </View>
+
+                {!isAlwaysAvailable && (
+                    <View style={styles.timeScheduleBlock}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                            <Text style={styles.subLabel}>Serving From</Text>
+                            <TextInput style={styles.input} placeholder="08:00" value={availableFromTime} onChangeText={setAvailableFromTime} placeholderTextColor="#a0aec0" maxLength={5} />
+                        </View>
+                        <View style={{ flex: 1, marginLeft: 8 }}>
+                            <Text style={styles.subLabel}>Serving Until</Text>
+                            <TextInput style={styles.input} placeholder="23:00" value={availableUntilTime} onChangeText={setAvailableUntilTime} placeholderTextColor="#a0aec0" maxLength={5} />
+                        </View>
+                    </View>
+                )}
+
+                {/* Options Section */}
+                <View style={styles.optionsSectionDivider}>
+                    <View style={styles.toggleLabelBlock}>
+                        <Layers size={16} color="#3182ce" />
+                        <Text style={[styles.toggleLabelText, { color: "#3182ce" }]}>Product Customizations & Extras</Text>
+                    </View>
+
+                    {options.map((grp) => (
+                        <View key={grp.id} style={styles.optionGroupWrapperCard}>
+                            <View style={styles.optionGroupHeaderRow}>
+                                <Text style={styles.optionGroupHeaderText}>
+                                    {grp.groupName}
+                                    {grp.type === 'RADIO' && " • Choose one"}
+                                    {grp.type === 'CHECKBOX' && " • Select multiple"}
+                                </Text>
+                                <TouchableOpacity onPress={() => handleRemoveOptionsGroup(grp.id)}>
+                                    <Trash2 size={14} color="#e53e3e" />
+                                </TouchableOpacity>
+                            </View>
+
+                            {grp.items.map((subItem, idx) => (
+                                <View key={idx} style={styles.optionItemRow}>
+                                    <Text style={styles.optionItemBadgeRow}>
+                                        • {subItem.name} (+{subItem.price} DH)
+                                    </Text>
+                                    <TouchableOpacity onPress={() => handleRemoveItemFromGroup(grp.id, idx)}>
+                                        <XCircle size={14} color="#e53e3e" />
+                                    </TouchableOpacity>
+                                </View>
+                            ))}
+
+                            <View style={styles.subItemFormRow}>
+                                <TextInput
+                                    style={[styles.input, { flex: 2, marginBottom: 0, marginRight: 6 }]}
+                                    placeholder="Extra Name"
+                                    value={newItemName}
+                                    onChangeText={setNewItemName}
+                                    placeholderTextColor="#a0aec0"
+                                />
+                                <TextInput
+                                    style={[styles.input, { flex: 1, marginBottom: 0, marginRight: 6 }]}
+                                    placeholder="+ Price"
+                                    keyboardType="numeric"
+                                    value={newItemPrice}
+                                    onChangeText={setNewItemPrice}
+                                    placeholderTextColor="#a0aec0"
+                                />
+                                <TouchableOpacity style={styles.miniPlusBtn} onPress={() => handleAddItemToGroup(grp.id)}>
+                                    <Plus size={14} color="#fff" />
+                                </TouchableOpacity>
+                            </View>
+                        </View>
+                    ))}
+
+                    <View style={styles.addNewGroupCardContainer}>
+                        <TextInput
+                            style={[styles.input, { marginBottom: 6 }]}
+                            placeholder="Option Group Title (e.g., Select Size)"
+                            value={newGroupTitle}
+                            onChangeText={setNewGroupTitle}
+                            placeholderTextColor="#a0aec0"
+                        />
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 4, marginTop: 4 }}>
+                            <View style={{ flexDirection: "row", alignItems: "center" }}>
+                                <Text style={{ fontSize: 11, color: "#718096", marginRight: 4 }}>Obligatory?</Text>
+                                <Switch value={newGroupIsRequired} onValueChange={setNewGroupIsRequired} trackColor={{ true: "#3182ce", false: "#cbd5e0" }} />
+                            </View>
+                            <View style={{ flexDirection: "row", alignItems: "center" }}>
+                                <Text style={{ fontSize: 11, color: "#718096", marginRight: 4 }}>Multi-Select?</Text>
+                                <Switch value={newGroupIsMultiSelect} onValueChange={setNewGroupIsMultiSelect} trackColor={{ true: "#3182ce", false: "#cbd5e0" }} />
+                            </View>
+                            <TouchableOpacity style={styles.groupAddActionBtn} onPress={handleAddOptionsGroup}>
+                                <Text style={{ color: "#fff", fontSize: 11, fontWeight: "700" }}>Add Group</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+
+                <TouchableOpacity style={[styles.addButton, editingProductId ? styles.saveEditBtn : null]} onPress={handleSaveOrUpdateProduct}>
+                    <Plus size={18} color="#fff" />
+                    <Text style={styles.addBtnText}>{editingProductId ? "Update Product Configuration" : "Commit Product Blueprint"}</Text>
+                </TouchableOpacity>
+
+                {editingProductId && (
+                    <TouchableOpacity style={styles.cancelEditBtn} onPress={resetFormState}>
+                        <XCircle size={16} color="#718096" />
+                        <Text style={styles.cancelEditText}>Cancel Modification</Text>
+                    </TouchableOpacity>
+                )}
+            </View>
+
+            {/* Menu List Container */}
+            {myStore && myStore.menu && myStore.menu.length > 0 && (
+                <View style={{ marginTop: 24, paddingHorizontal: 16 }}>
+                    <Text style={styles.headerTitle}>Active Menu Inventory ({myStore.menu.length})</Text>
+                    {myStore.menu.map((item, index) => {
+                        const computedItemKey = item._id ? String(item._id) : item.id ? String(item.id) : `fallback-key-${index}`;
+                        const productIdentifier = item._id || item.id;
+
+                        let structuredOptions: ProductCustomizationField[] = [];
+                        if (item.options) {
+                            try {
+                                const rawOptions = typeof item.options === "string" ? JSON.parse(item.options) : item.options;
+                                structuredOptions = rawOptions.map((opt: any) => ({
+                                    id: opt.id || generateId(),
+                                    groupName: opt.groupName || opt.title || "Options",
+                                    type: opt.type === 'CHECKBOX' ? 'CHECKBOX' : 'RADIO',
+                                    items: (opt.values || opt.items || []).map((val: any) => ({
+                                        name: val.name || "",
+                                        price: val.price || 0
+                                    }))
+                                }));
+                            } catch (e) {
+                                structuredOptions = [];
+                            }
+                        }
+
+                        return (
+                            <View key={computedItemKey} style={[styles.itemRow, item.isAvailable === false ? styles.deactivatedItemRow : null]}>
+                                <Image source={{ uri: `https://sip-splinter-velcro.ngrok-free.dev/uploads/${item.image}` }} style={styles.thumb} />
+                                <View style={{ flex: 1, marginLeft: 12 }}>
+                                    <View style={{ flexDirection: "row", alignItems: "center" }}>
+                                        <Text style={styles.itemTitle}>{item.name}</Text>
+                                        {item.isAvailable === false && (
+                                            <View style={styles.soldOutBadge}>
+                                                <AlertTriangle size={10} color="#e74c3c" />
+                                                <Text style={styles.soldOutText}>OOS</Text>
+                                            </View>
+                                        )}
+                                    </View>
+                                    <Text style={styles.itemDesc} numberOfLines={1}>{item.description}</Text>
+                                    {structuredOptions.length > 0 && (
+                                        <Text style={styles.listOptionSummaryInlineText} numberOfLines={1}>
+                                            Options: {structuredOptions.map(o => o.groupName).join(", ")}
+                                        </Text>
+                                    )}
+                                    <View style={styles.priceRow}>
+                                        <Text style={styles.itemPrice}>{item.price} DH</Text>
+                                        {item.showDiscount && item.oldPrice && (
+                                            <Text style={styles.itemOldPrice}>{item.oldPrice} DH</Text>
+                                        )}
+                                    </View>
+                                </View>
+                                <View style={styles.actionColumn}>
+                                    <TouchableOpacity
+                                        style={[styles.statusMiniActionBtn, item.isAvailable !== false ? styles.activeStatusBg : styles.deactiveStatusBg]}
+                                        onPress={() => handleToggleActiveStatus(item)}
+                                    >
+                                        {item.isAvailable !== false ? (
+                                            <CheckCircle2 size={16} color="#2ecc71" />
+                                        ) : (
+                                            <XCircle size={16} color="#e74c3c" />
+                                        )}
+                                    </TouchableOpacity>
+                                    <View style={{ flexDirection: "row", marginTop: 6 }}>
+                                        <TouchableOpacity style={styles.editBtn} onPress={() => startEditingProduct(item)}>
+                                            <Edit2 size={14} color="#3182ce" />
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                            style={[styles.deleteBtn, { marginLeft: 6 }]}
+                                            onPress={() => productIdentifier && handleDeleteProduct(productIdentifier)}
+                                        >
+                                            <Trash2 size={14} color="#e74c3c" />
+                                        </TouchableOpacity>
+                                    </View>
+                                </View>
+                            </View>
+                        );
+                    })}
+                </View>
+            )}
+
+            {/* Category Selection Modal */}
+            <Modal visible={showCategoryModal} transparent animationType="slide">
+                <View style={styles.modalOverlay}>
+                    <View style={styles.modalContent}>
+                        <Text style={styles.modalTitle}>Select Category</Text>
+                        <FlatList
+                            data={categories}
+                            keyExtractor={(item) => item}
+                            renderItem={({ item }) => (
+                                <TouchableOpacity
+                                    style={[styles.modalItem, selectedCategory === item && styles.modalItemSelected]}
+                                    onPress={() => {
+                                        setSelectedCategory(item);
+                                        setShowCategoryModal(false);
+                                    }}
+                                >
+                                    <Text style={[styles.modalItemText, selectedCategory === item && styles.modalItemTextSelected]}>
+                                        {item}
+                                    </Text>
+                                </TouchableOpacity>
+                            )}
+                        />
+                        <View style={styles.modalAddCategoryContainer}>
+                            <TextInput
+                                style={styles.modalInput}
+                                placeholder="Add custom category..."
+                                value={newCategoryName}
+                                onChangeText={setNewCategoryName}
+                                placeholderTextColor="#a0aec0"
+                            />
+                            <TouchableOpacity style={styles.modalAddBtn} onPress={handleAddCategory}>
+                                <Text style={styles.modalAddBtnText}>Add</Text>
+                            </TouchableOpacity>
+                        </View>
+                        <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setShowCategoryModal(false)}>
+                            <Text style={styles.modalCloseBtnText}>Close</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+        </ScrollView>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: { flex: 1, backgroundColor: "#f7fafc" },
+    card: { backgroundColor: "#fff", margin: 16, padding: 16, borderRadius: 12, shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 8, elevation: 3 },
+    editingCardBorder: { borderColor: "#3182ce", borderWidth: 2 },
+    headerTitle: { fontSize: 16, fontWeight: "700", color: "#2d3748", marginBottom: 16 },
+    categoryContainer: { marginBottom: 12 },
+    subLabel: { fontSize: 12, fontWeight: "600", color: "#718096", marginBottom: 4 },
+    categorySelector: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, padding: 12, backgroundColor: "#fff" },
+    categorySelectorText: { fontSize: 14, color: "#2d3748" },
+    categorySelectorArrow: { fontSize: 12, color: "#a0aec0" },
+    input: { borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, padding: 12, fontSize: 14, color: "#2d3748", backgroundColor: "#fff", marginBottom: 12 },
+    indentInput: { marginLeft: 16 },
+    imagePickerButton: { borderWidth: 1, borderColor: "#e2e8f0", borderStyle: "dashed", borderRadius: 8, height: 120, justifyContent: "center", alignItems: "center", backgroundColor: "#f8fafc", marginBottom: 16, overflow: "hidden" },
+    formImagePreview: { width: "100%", height: "100%", resizeMode: "cover" },
+    pickerPlaceholderContainer: { alignItems: "center" },
+    imagePickerText: { fontSize: 13, color: "#718096", marginTop: 6 },
+    toggleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#edf2f7" },
+    toggleLabelBlock: { flexDirection: "row", alignItems: "center" },
+    toggleLabelText: { fontSize: 13, fontWeight: "500", color: "#4a5568", marginLeft: 8 },
+    timeScheduleBlock: { flexDirection: "row", marginTop: 12, paddingLeft: 8 },
+    optionsSectionDivider: { marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: "#e2e8f0" },
+    optionGroupWrapperCard: { backgroundColor: "#f8fafc", borderRadius: 8, padding: 12, marginTop: 12, borderWidth: 1, borderColor: "#edf2f7" },
+    optionGroupHeaderRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+    optionGroupHeaderText: { fontSize: 13, fontWeight: "600", color: "#2d3748" },
+    optionItemRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 6, paddingLeft: 6 },
+    optionItemBadgeRow: { fontSize: 13, color: "#4a5568" },
+    subItemFormRow: { flexDirection: "row", alignItems: "center", marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: "#edf2f7" },
+    miniPlusBtn: { backgroundColor: "#3182ce", width: 32, height: 32, borderRadius: 6, justifyContent: "center", alignItems: "center" },
+    addNewGroupCardContainer: { backgroundColor: "#fff", borderOpacity: 0.5, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, padding: 10, marginTop: 12 },
+    groupAddActionBtn: { backgroundColor: "#3182ce", paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6, justifyContent: "center" },
+    addButton: { backgroundColor: "#2ecc71", flexDirection: "row", justifyContent: "center", alignItems: "center", padding: 14, borderRadius: 8, marginTop: 20 },
+    saveEditBtn: { backgroundColor: "#3182ce" },
+    addBtnText: { color: "#fff", fontSize: 14, fontWeight: "700", marginLeft: 8 },
+    cancelEditBtn: { flexDirection: "row", justifyContent: "center", alignItems: "center", marginTop: 12, padding: 8 },
+    cancelEditText: { color: "#718096", fontSize: 13, marginLeft: 6 },
+    itemRow: { flexDirection: "row", backgroundColor: "#fff", marginHorizontal: 16, marginBottom: 12, borderRadius: 10, padding: 10, alignItems: "center", borderLeftWidth: 4, borderLeftColor: "#2ecc71", shadowColor: "#000", shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.02, shadowRadius: 4, elevation: 1 },
+    deactivatedItemRow: { borderLeftColor: "#e74c3c", opacity: 0.7 },
+    thumb: { width: 60, height: 60, borderRadius: 8, backgroundColor: "#edf2f7" },
+    itemTitle: { fontSize: 14, fontWeight: "700", color: "#2d3748" },
+    soldOutBadge: { flexDirection: "row", alignItems: "center", backgroundColor: "#fde8e8", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, marginLeft: 8 },
+    soldOutText: { color: "#e74c3c", fontSize: 9, fontWeight: "700", marginLeft: 2 },
+    itemDesc: { fontSize: 12, color: "#718096", marginTop: 2 },
+    listOptionSummaryInlineText: { fontSize: 11, color: "#3182ce", marginTop: 2, fontWeight: "500" },
+    priceRow: { flexDirection: "row", alignItems: "center", marginTop: 4 },
+    itemPrice: { fontSize: 14, fontWeight: "700", color: "#2d3748" },
+    itemOldPrice: { fontSize: 11, color: "#a0aec0", textDecorationLine: "line-through", marginLeft: 8 },
+    actionColumn: { alignItems: "flex-end", justifyContent: "center", marginLeft: 8 },
+    statusMiniActionBtn: { padding: 6, borderRadius: 20 },
+    activeStatusBg: { backgroundColor: "#e8f8f0" },
+    deactiveStatusBg: { backgroundColor: "#fde8e8" },
+    editBtn: { padding: 6, backgroundColor: "#ebf8ff", borderRadius: 6 },
+    deleteBtn: { padding: 6, backgroundColor: "#fde8e8", borderRadius: 6 },
+    modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" },
+    modalContent: { backgroundColor: "#fff", borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 20, maxHeight: "80%" },
+    modalTitle: { fontSize: 16, fontWeight: "700", color: "#2d3748", marginBottom: 16, textAlign: "center" },
+    modalItem: { paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: "#edf2f7", paddingHorizontal: 8 },
+    modalItemSelected: { backgroundColor: "#ebf8ff" },
+    modalItemText: { fontSize: 14, color: "#4a5568" },
+    modalItemTextSelected: { color: "#3182ce", fontWeight: "600" },
+    modalAddCategoryContainer: { flexDirection: "row", marginTop: 16, alignItems: "center" },
+    modalInput: { flex: 1, borderWidth: 1, borderColor: "#e2e8f0", borderRadius: 8, padding: 10, fontSize: 14, color: "#2d3748" },
+    modalAddBtn: { backgroundColor: "#3182ce", paddingVertical: 12, paddingHorizontal: 16, borderRadius: 8, marginLeft: 8 },
+    modalAddBtnText: { color: "#fff", fontWeight: "600", fontSize: 14 },
+    modalCloseBtn: { marginTop: 16, padding: 14, alignItems: "center", backgroundColor: "#f7fafc", borderRadius: 8 },
+    modalCloseBtnText: { color: "#4a5568", fontWeight: "600", fontSize: 14 }
+});

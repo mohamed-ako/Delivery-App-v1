@@ -1,0 +1,672 @@
+const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const http = require('http');
+const mongoose = require('mongoose');
+const { Server } = require('socket.io');
+const path = require('path');
+
+// Load Mongoose Data schemas
+const User = require('./models/User');
+const Merchant = require('./models/Merchant');
+const Order = require('./models/Order');
+const Message = require('./models/Message');
+const Deal = require('./models/Deal');
+const merchantRoutes = require('./routes/merchantRoutes');
+const orderRoutes = require('./routes/orderRoutes');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+const server = http.createServer(app);
+
+const io = new Server(server, { cors: { origin: "*", methods: ["GET", "POST", "PATCH", "DELETE"] } });
+
+const JWT_SECRET = "RifDELIVERYSecretKey123!@";
+let db_messages = {};
+
+// Connect to local Mongo Engine instance
+mongoose.connect('mongodb://127.0.0.1:27017/rif_delivery')
+    .then(() => console.log("💾 Persistent Database Subsystem Online."))
+    .catch(err => console.error("❌ DB Boot Failure:", err));
+
+// ==========================================
+// OPTIMIZED REAL-TIME WEBSOCKET EMITTER
+// Includes alertType meta-property for audio-visual sync
+// alertType: 'NEW_ORDER' for fresh instances, 'STATUS_CHANGE' for transaction state shifts
+// ==========================================
+let lastAlertType = null;
+
+async function notifierChangement(alertType) {
+    // Track the alert type for audio-visual synchronization
+    if (alertType) {
+        lastAlertType = alertType;
+    }
+
+    setImmediate(async () => {
+        try {
+            const users = await User.find().select('-password').lean();
+            const merchants = await Merchant.find().lean();
+
+            let orders = [];
+            try {
+                orders = await Order.find()
+                    .populate('client_id merchant_id livreur_id')
+                    .limit(50)
+                    .lean();
+            } catch (populateError) {
+                console.error("⚠️ Population failed, falling back to raw orders:", populateError.message);
+                orders = await Order.find().limit(50).lean();
+            }
+
+            // Include active deals in the broadcast
+            let deals = [];
+            try {
+                deals = await Deal.find({
+                    isActive: true,
+                    expiresAt: { $gt: new Date() },
+                }).sort({ createdAt: -1 }).limit(20).lean();
+            } catch (dealError) {
+                console.error("⚠️ Failed to fetch deals:", dealError.message);
+            }
+
+            // Build the state update payload with alertType for audio-visual sync
+            const payload = {
+                users,
+                orders,
+                merchants,
+                messages: db_messages,
+                deals,
+            };
+
+            // Attach alertType meta-property if one is active
+            if (lastAlertType) {
+                payload.alertType = lastAlertType;
+                // Reset after broadcast so it's a one-shot event
+                lastAlertType = null;
+            }
+
+            io.emit('stateUpdate', payload);
+        } catch (err) {
+            console.error("❌ Failed to broadcast database state update:", err.message);
+        }
+    });
+}
+
+io.on('connection', async (socket) => {
+    console.log('📱 Live WebSocket Client Linked.');
+    try {
+        const users = await User.find().select('-password').lean();
+        const merchants = await Merchant.find().lean();
+        const orders = await Order.find().populate('client_id merchant_id livreur_id').limit(50).lean();
+        const deals = await Deal.find({
+            isActive: true,
+            expiresAt: { $gt: new Date() },
+        }).sort({ createdAt: -1 }).limit(20).lean();
+
+        socket.emit('stateUpdate', { users, orders, merchants, messages: db_messages, deals });
+    } catch (err) {
+        console.error("❌ Socket initial push error:", err.message);
+    }
+
+    // Handle chat messages with separate rooms for client and merchant conversations
+    // Messages are persisted to MongoDB for permanent history
+    socket.on('sendMessage', async (data) => {
+        const { orderId, sender, text, room, senderName, senderRole, recipientId } = data;
+
+        // room is the chat room identifier (e.g., "orderId-client" or "orderId-merchant")
+        const chatRoom = room || orderId;
+
+        if (!chatRoom || !sender || !text) return;
+
+        // ── TRI-PARTY CHAT ACCESS GATEKEEPER ──────────────
+        // Rule: Chat is locked for ALL parties unless the order status is
+        // actively 'ASSIGNED_TO_DRIVER' (DRIVER_ASSIGNED) or 'IN_DELIVERY' (EN_ROUTE).
+        // This blocks client↔driver, merchant↔driver, and client↔merchant chats
+        // until a courier is actively assigned and in transit.
+        const extractedOrderId = orderId || chatRoom.split('-')[0];
+
+        try {
+            const order = await Order.findById(extractedOrderId).lean();
+            if (order) {
+                const chatAllowed = order.status === 'ASSIGNED_TO_DRIVER' || order.status === 'IN_DELIVERY';
+
+                if (!chatAllowed) {
+                    // Block the message — chat restricted until driver is assigned and en route
+                    socket.emit('chatError', {
+                        room: chatRoom,
+                        error: "Chat channel restricted until courier assignment is active."
+                    });
+                    console.log(`🚫 Chat blocked for ${chatRoom}: order ${extractedOrderId} status is "${order.status}"`);
+                    return;
+                }
+            }
+        } catch (gateErr) {
+            console.error("❌ Chat gatekeeper lookup error:", gateErr.message);
+            // Allow message through on error to avoid blocking legitimate chats
+        }
+
+        // Persist to MongoDB
+        try {
+            const messageDoc = new Message({
+                orderId: extractedOrderId,
+                senderId: sender,
+                senderRole: senderRole || 'CLIENT',
+                recipientId: recipientId || 'unknown',
+                text,
+                timestamp: new Date(),
+                room: chatRoom,
+            });
+            await messageDoc.save();
+
+            const newMessage = {
+                sender,
+                text,
+                timestamp: Date.now(),
+                senderRole: senderRole || 'CLIENT',
+                recipientId: recipientId || 'unknown',
+                senderName: senderName || sender,
+            };
+
+            // Also keep in-memory for backward compatibility
+            if (!db_messages[chatRoom]) db_messages[chatRoom] = [];
+            db_messages[chatRoom].push(newMessage);
+
+            console.log(`💬 [${senderRole}] ${sender} -> ${recipientId || '?'} in "${chatRoom}": "${text.substring(0, 30)}..."`);
+
+            // Emit the new message event to ALL connected clients
+            io.emit('newMessage', {
+                room: chatRoom,
+                message: newMessage
+            });
+
+            notifierChangement();
+        } catch (err) {
+            console.error("❌ Failed to persist message:", err.message);
+        }
+    });
+
+    // Handle fetching messages for a room from MongoDB
+    socket.on('getMessages', async (data) => {
+        const { room } = data;
+        if (!room) return;
+
+        try {
+            const messages = await Message.find({ room })
+                .sort({ timestamp: 1 })
+                .limit(100)
+                .lean();
+
+            const formattedMessages = messages.map(m => ({
+                sender: m.senderId,
+                text: m.text,
+                timestamp: new Date(m.timestamp).getTime(),
+                senderRole: m.senderRole,
+                recipientId: m.recipientId,
+            }));
+
+            socket.emit('stateUpdate', {
+                messages: { [room]: formattedMessages }
+            });
+        } catch (err) {
+            console.error("❌ Failed to fetch messages:", err.message);
+        }
+    });
+});
+
+// Helper to reliably sanitize and extract the core digits of Moroccan numbers
+const cleanAndExtractPhone = (phone) => {
+    if (!phone) return "";
+    let clean = phone.trim().replace(/\s+/g, "");
+    if (clean.startsWith("+212")) {
+        clean = clean.substring(4);
+    }
+    if (clean.startsWith("0")) {
+        clean = clean.substring(1);
+    }
+    return clean;
+};
+
+
+app.set('notifierChangement', notifierChangement);
+
+// ==========================================
+// REGISTRATION & AUTHENTICATION CONTROLLER
+// ==========================================
+app.post('/api/register', async (req, res) => {
+    try {
+        console.log("📥 Registration Hit:", req.body);
+        const { firstName, lastName, nom, password, role, email, profilePhoto } = req.body;
+
+        if (!nom || !password) {
+            return res.status(400).json({ error: "Phone number (nom) and password are required fields." });
+        }
+
+        const coreNumber = cleanAndExtractPhone(nom);
+
+        // Search variations to prevent database duplication anomalies
+        const duplicate = await User.findOne({
+            $or: [
+                { nom: nom },
+                { nom: `+212${coreNumber}` },
+                { nom: `0${coreNumber}` }
+            ]
+        });
+
+        if (duplicate) {
+            return res.status(400).json({ error: "This mobile phone number is already registered." });
+        }
+
+        const generateOtp = Math.floor(100000 + Math.random() * 900000).toString();
+
+        const newUser = new User({
+            firstName: firstName || "User",
+            lastName: lastName || "Member",
+            nom: nom.trim(),
+            password: password,
+            role: role || 'CLIENT',
+            email: email || null,
+            profilePhoto: profilePhoto || null,
+            whatsappVerificationCode: generateOtp,
+            isWhatsAppVerified: true,
+            // Initialize order counters
+            successfulOrdersCount: 0,
+            failedOrdersCount: 0,
+        });
+
+        await newUser.save();
+        console.log(`✨ User Saved! Role: ${newUser.role} | Target: ${newUser.nom}`);
+
+        const token = jwt.sign({ userId: newUser._id, role: newUser.role }, JWT_SECRET, { expiresIn: '7d' });
+
+        // Trigger real-time synchronization out to listening desktop/admin environments
+        notifierChangement();
+
+        return res.status(201).json({
+            success: true,
+            user: {
+                id: newUser._id,
+                nom: newUser.nom,
+                firstName: newUser.firstName,
+                lastName: newUser.lastName,
+                role: newUser.role,
+                profilePhoto: newUser.profilePhoto || null,
+                score_fiabilite: newUser.score_fiabilite ?? 100,
+                successfulOrdersCount: newUser.successfulOrdersCount ?? 0,
+                failedOrdersCount: newUser.failedOrdersCount ?? 0,
+                defaultLocation: newUser.defaultLocation || { address: "Al Hoceima, Center", latitude: 35.2443, longitude: -3.9312 },
+                savedAddresses: newUser.savedAddresses || []
+            },
+            token
+        });
+    } catch (err) {
+        console.error("❌ Registration Error:", err);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/login', async (req, res) => {
+    try {
+        console.log("📥 Login Request received for:", req.body.nom);
+        const { nom, password } = req.body;
+
+        if (!nom || !password) {
+            return res.status(400).json({ error: "Missing identity phone or password credentials." });
+        }
+
+        const coreNumber = cleanAndExtractPhone(nom);
+        const user = await User.findOne({
+            $or: [
+                { nom: nom },
+                { nom: `+212${coreNumber}` },
+                { nom: `0${coreNumber}` }
+            ]
+        });
+
+        if (!user || user.password !== password) {
+            return res.status(401).json({ error: "Invalid phone number or password credentials." });
+        }
+
+        const token = jwt.sign({ userId: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+
+        return res.status(200).json({
+            success: true,
+            user: {
+                id: user._id,
+                nom: user.nom,
+                firstName: user.firstName,
+                lastName: user.lastName,
+                role: user.role,
+                profilePhoto: user.profilePhoto || null,
+                score_fiabilite: user.score_fiabilite ?? 100,
+                successfulOrdersCount: user.successfulOrdersCount ?? 0,
+                failedOrdersCount: user.failedOrdersCount ?? 0,
+                defaultLocation: user.defaultLocation || { address: "Al Hoceima, Center", latitude: 35.2443, longitude: -3.9312 },
+                savedAddresses: user.savedAddresses || []
+            },
+            token
+        });
+    } catch (err) {
+        console.error("❌ Login Error:", err);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/register/verify-whatsapp', async (req, res) => {
+    try {
+        const { nom, code } = req.body;
+        const user = await User.findOne({ nom });
+
+        if (!user || user.whatsappVerificationCode !== code) {
+            return res.status(400).json({ error: "Invalid verification code tokens." });
+        }
+
+        user.isWhatsAppVerified = true;
+        user.whatsappVerificationCode = null;
+        await user.save();
+
+        notifierChangement();
+        return res.status(200).json({ success: true, message: "WhatsApp channel verified. Account activated." });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// TRUST SCORE & DEALS LIFE LIFECYCLE ROUTING
+// ==========================================
+app.patch('/api/users/:id/decrease-trust', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ error: "User not found" });
+        user.score_fiabilite = Math.max(0, user.score_fiabilite - 25);
+        await user.save();
+        notifierChangement();
+        return res.json({ success: true, score_fiabilite: user.score_fiabilite });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/merchants/:storeId/relist-deal', async (req, res) => {
+    try {
+        const { name, price, description, nameAr } = req.body;
+        const store = await Merchant.findById(req.params.storeId);
+        if (!store) return res.status(404).json({ error: "Store not found" });
+        const discountedPrice = Math.round(price * 0.4); // 60% off
+        const newProduct = {
+            name: `${name} (60% Off Deal)`,
+            nameAr: nameAr ? `${nameAr} (خصم 60%)` : "",
+            price: discountedPrice,
+            oldPrice: price,
+            discountPercentage: 60,
+            description: description || "Returned order item.",
+            isAvailable: true,
+            tags: ['deal']
+        };
+        store.menu.push(newProduct);
+        await store.save();
+        notifierChangement();
+        return res.json({ success: true, product: store.menu[store.menu.length - 1] });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 🚩 FAILED BY CLIENT DEALS ENGINE
+// Driver triggers this when customer is unreachable
+// Pipeline: Cancel order → Increment failedOrdersCount → Decrement score_fiabilite
+//           → Clone items into SuperDeals collection (2h TTL) → Exclude original client
+// ==========================================
+app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const order = await Order.findById(orderId);
+        if (!order) return res.status(404).json({ error: "Order not found." });
+
+        // Only allow on active delivery statuses
+        if (!['READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY'].includes(order.status)) {
+            return res.status(400).json({ error: "Order must be in active delivery state." });
+        }
+
+        // 1. Mark order as failed by client with full cancellation metadata
+        order.status = 'CANCELLED';
+        order.markedAsFailedByClient = true;
+        order.cancellationReason = 'Client unreachable / failed delivery';
+        order.commentaire_refus = 'Client unreachable / failed delivery';
+        order.date_refus = new Date();
+        await order.save();
+
+        // 2. ACCOUNTABILITY MATRIX: Increment failedOrdersCount + Decrement score_fiabilite
+        if (order.client_id) {
+            await User.findByIdAndUpdate(order.client_id, {
+                $inc: {
+                    failedOrdersCount: 1,
+                    score_fiabilite: -10
+                }
+            });
+        }
+
+        // 3. SUPERDEALS COLLECTION: Clone complete failed items array into Deal documents
+        // Uses 2-hour TTL expiration (native MongoDB index)
+        const merchant = await Merchant.findById(order.merchant_id);
+        let dealsCreated = 0;
+
+        if (merchant && merchant.allowDealLiquidation && order.items?.length > 0) {
+            const discountPct = merchant.dealDiscountPercentage || 60;
+
+            // Clone every item from the failed order into a dedicated Deal document
+            for (const item of order.items) {
+                const originalPrice = item.price || 0;
+                const dealPrice = Math.round(originalPrice * (1 - discountPct / 100));
+
+                const deal = new Deal({
+                    originalOrderId: order._id,
+                    merchantId: merchant._id,
+                    merchantName: merchant.name,
+                    merchantImage: merchant.image || null,
+                    merchantNeighborhood: merchant.neighborhood || '',
+                    productName: item.productName || 'Deal Item',
+                    originalPrice,
+                    discountPercentage: discountPct,
+                    dealPrice,
+                    quantity: item.quantity || 1,
+                    quantityClaimed: 0,
+                    // Exclude the original client who caused the failure
+                    excludedClientIds: order.client_id ? [order.client_id] : [],
+                    // Store the offending client ID explicitly for omission logic
+                    failedClientId: order.client_id || null,
+                    isActive: true,
+                    // 2-hour TTL expiration
+                    expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+                });
+
+                await deal.save();
+                dealsCreated++;
+            }
+        }
+
+        // Broadcast with STATUS_CHANGE alert trigger for audio-visual sync
+        notifierChangement('STATUS_CHANGE');
+        return res.json({
+            success: true,
+            message: "Order cancelled and marked as failed by client.",
+            order,
+            liquidationCreated: dealsCreated > 0,
+            dealsCreated
+        });
+    } catch (err) {
+        console.error("❌ Failed by client processing error:", err.message);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 📍 GET USER SAVED ADDRESSES
+// ==========================================
+app.get('/api/users/:userId/addresses', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.userId).select('savedAddresses defaultLocation');
+        if (!user) return res.status(404).json({ error: "User not found." });
+        return res.json({
+            savedAddresses: user.savedAddresses || [],
+            defaultLocation: user.defaultLocation
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 📍 ADD USER SAVED ADDRESS
+// ==========================================
+app.post('/api/users/:userId/addresses', async (req, res) => {
+    try {
+        const { userId } = req.params;
+        const { label, text, latitude, longitude } = req.body;
+
+        if (!text || latitude === undefined || longitude === undefined) {
+            return res.status(400).json({ error: "Address text, latitude, and longitude are required." });
+        }
+
+        const user = await User.findById(userId);
+        if (!user) return res.status(404).json({ error: "User not found." });
+
+        if (!user.savedAddresses) user.savedAddresses = [];
+
+        user.savedAddresses.push({
+            label: label || "Home",
+            text,
+            latitude,
+            longitude
+        });
+
+        // Also update default location
+        user.defaultLocation = { address: text, latitude, longitude };
+
+        await user.save();
+        notifierChangement();
+
+        return res.json({
+            success: true,
+            savedAddresses: user.savedAddresses,
+            defaultLocation: user.defaultLocation
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 👤 GET FULL USER PROFILE (for state hydration)
+// Includes order metrics: successfulOrdersCount, failedOrdersCount
+// ==========================================
+app.get('/api/users/:userId/profile', async (req, res) => {
+    try {
+        const user = await User.findById(req.params.userId).select('-password');
+        if (!user) return res.status(404).json({ error: "User not found." });
+        return res.json({
+            id: user._id,
+            nom: user.nom,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            role: user.role,
+            profilePhoto: user.profilePhoto || null,
+            score_fiabilite: user.score_fiabilite ?? 100,
+            successfulOrdersCount: user.successfulOrdersCount ?? 0,
+            failedOrdersCount: user.failedOrdersCount ?? 0,
+            defaultLocation: user.defaultLocation || { address: "Al Hoceima, Center", latitude: 35.2443, longitude: -3.9312 },
+            savedAddresses: user.savedAddresses || []
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 📢 GET ACTIVE ADS BANNER
+// ==========================================
+app.get('/api/ads/active', async (req, res) => {
+    try {
+        // Return merchants that have active promotions or high ratings as "ads"
+        const merchants = await Merchant.find({ 'menu.isAvailable': true })
+            .select('name image rating deliveryTime category neighborhood')
+            .limit(10)
+            .lean();
+
+        const ads = merchants.map(m => ({
+            id: m._id,
+            merchantId: m._id,
+            title: `Discover ${m.name}`,
+            subtitle: `${m.category || 'Kitchen'} • ${m.neighborhood || 'Al Hoceima Center'}`,
+            image: m.image ? `/uploads/${m.image}` : null,
+            rating: m.rating || 4.5,
+            deliveryTime: m.deliveryTime || '25-35 min',
+            cta: 'Order Now'
+        }));
+
+        return res.json({ ads });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// ⚡ GET FAILED-BY-CLIENT LIQUIDATION DEALS
+// Queries the dedicated Deal collection
+// Excludes the requesting client's own failed orders via failedClientId
+// ==========================================
+app.get('/api/orders/failed-deals', async (req, res) => {
+    try {
+        const { excludeClientId } = req.query;
+
+        // Build query: only active deals that haven't expired
+        const query = {
+            isActive: true,
+            expiresAt: { $gt: new Date() },
+        };
+
+        // Exclude deals where the requesting client is the failedClientId
+        if (excludeClientId) {
+            query.failedClientId = { $ne: new mongoose.Types.ObjectId(excludeClientId) };
+        }
+
+        const deals = await Deal.find(query)
+            .sort({ createdAt: -1 })
+            .limit(20)
+            .lean();
+
+        // Transform into deal cards
+        const formattedDeals = deals.map(d => ({
+            id: d._id,
+            dealId: d._id,
+            orderId: d.originalOrderId,
+            merchantId: d.merchantId,
+            merchantName: d.merchantName,
+            merchantImage: d.merchantImage ? `/uploads/${d.merchantImage}` : null,
+            neighborhood: d.merchantNeighborhood || 'Al Hoceima Center',
+            productName: d.productName,
+            originalPrice: d.originalPrice,
+            dealPrice: d.dealPrice,
+            discountPercentage: d.discountPercentage,
+            quantityAvailable: d.quantity - d.quantityClaimed,
+            createdAt: d.createdAt,
+            expiresAt: d.expiresAt,
+        }));
+
+        return res.json({ deals: formattedDeals });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.use('/api/merchants', merchantRoutes);
+app.use('/api/orders', orderRoutes);
+
+// Bind server instance to look out on all available address hardware networks
+server.listen(3000, '0.0.0.0', () => {
+    console.log("🚀 Persistent real-time server matrix listening natively on port 3000");
+});
