@@ -566,7 +566,7 @@ export default function MerchantOrdersScreen() {
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
               <Text style={s.modalTitle}>Refusal Reason</Text>
               <TouchableOpacity onPress={() => setViewingCancellationReason(null)} style={{ padding: 4 }}>
-                <Text style={{ fontSize: FONT.lg, color: C.muted }}>X</Text>
+                <Text style={{ fontSize: FONT.lg, color: C.muted }}>{"X"}</Text>
               </TouchableOpacity>
             </View>
             <View style={{ backgroundColor: C.redLight, padding: 16, borderRadius: C.radiusXs }}>
