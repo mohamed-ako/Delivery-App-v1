@@ -238,8 +238,8 @@ export default function ClientOrdersScreen() {
             <Text style={s.cancelText}>Cancel</Text>
           </TouchableOpacity>
         )}
-        {/* TRI-PARTY CHAT GATEKEEPER: Client can only chat with driver when driver is assigned */}
-        {(order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
+        {/* TRI-PARTY CHAT GATEKEEPER: Client can chat with driver once driver accepts the order */}
+        {(order.status === "WAITING_FOR_MERCHANT" || order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
           <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
             <MessageCircle size={14} color="#FFF" />
             <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>

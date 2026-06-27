@@ -26,6 +26,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { io, Socket } from "socket.io-client";
 import { C, FONT } from "../constants/theme";
 
+import { store } from "../src/store/store";
+
 const SOCKET_URL = "https://sip-splinter-velcro.ngrok-free.dev";
 
 interface ChatMessage {
@@ -82,7 +84,11 @@ export function OrderChat({
       return;
     }
 
+    const state = store.getState();
+    const token = state.auth?.user?.token;
+
     const socket = io(SOCKET_URL, {
+      auth: { token },
       transports: ["websocket", "polling"],
       reconnection: true,
       reconnectionAttempts: 5,

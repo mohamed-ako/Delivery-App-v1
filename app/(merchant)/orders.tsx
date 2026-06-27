@@ -231,9 +231,11 @@ export default function MerchantOrdersScreen() {
 
   const handleAccept = async (orderId: string) => {
     try {
-      // Merchant accepts: PENDING_REVIEW → WAITING_FOR_APPROVAL
-      await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.WAITING_FOR_APPROVAL }) as any);
-      Alert.alert("Accepted ✅", "Order is now being reviewed.");
+      // Merchant accepts after 60s grace: PENDING_REVIEW → WAITING_FOR_DRIVER
+      // The 60s timer auto-transitions PENDING_REVIEW → WAITING_FOR_APPROVAL on backend
+      // Merchant's "Accept" means: approve the order and look for a driver
+      await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.WAITING_FOR_DRIVER }) as any);
+      Alert.alert("Accepted ✅", "Order is now looking for a driver.");
     } catch { Alert.alert("Error", "Could not accept order."); }
   };
 
@@ -446,8 +448,8 @@ export default function MerchantOrdersScreen() {
               <Text style={s.readyText}>Mark Ready</Text>
             </TouchableOpacity>
           )}
-          {/* TRI-PARTY CHAT GATEKEEPER: Merchant can only chat with driver when driver is assigned */}
-          {(order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
+          {/* TRI-PARTY CHAT GATEKEEPER: Merchant can chat with driver once driver accepts the order */}
+          {(order.status === "WAITING_FOR_MERCHANT" || order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
             <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
               <MessageCircle size={14} color="#FFF" />
               <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>

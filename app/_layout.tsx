@@ -17,43 +17,53 @@ import { NotificationBadge } from "../components/notification-badge";
 import { store } from "../src/store/store";
 import { C } from "../constants/theme";
 
+import Constants from 'expo-constants';
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
     shouldPlaySound: true,
-    shouldSetBadge: false,
+    shouldSetBadge: true,
   }),
 });
+
+async function registerForPushNotifications() {
+  const isExpoGo = Constants.appOwnership === 'expo';
+  if (!Device.isDevice || isExpoGo) {
+    console.log('Push notifications require a development build on a physical device.');
+    return null;
+  }
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  if (existingStatus !== 'granted') {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+  if (finalStatus !== 'granted') return null;
+
+  const token = await Notifications.getExpoPushTokenAsync({
+    projectId: Constants.expoConfig?.extra?.eas?.projectId,
+  });
+  return token.data;
+}
 
 export default function RootLayout() {
   React.useEffect(() => {
     async function setupNotifications() {
-      if (Device.isDevice) {
-        const { status: existingStatus } = await Notifications.getPermissionsAsync();
-        let finalStatus = existingStatus;
-        if (existingStatus !== 'granted') {
-          const { status } = await Notifications.requestPermissionsAsync();
-          finalStatus = status;
-        }
-        if (finalStatus !== 'granted') {
-          console.log('Failed to get push token for push notification!');
-          return;
-        }
-      }
+      await registerForPushNotifications();
 
       if (Platform.OS === 'android') {
-        Notifications.setNotificationChannelAsync('new-order', {
+        await Notifications.setNotificationChannelAsync('new-order', {
           name: 'New Orders',
           importance: Notifications.AndroidImportance.MAX,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#FF231F7C',
           sound: 'chime.wav',
+          vibrationPattern: [0, 500, 200, 500],
+          enableVibrate: true,
         });
-        Notifications.setNotificationChannelAsync('status-update', {
-          name: 'Status Updates',
+        await Notifications.setNotificationChannelAsync('status-update', {
+          name: 'Order Updates',
           importance: Notifications.AndroidImportance.HIGH,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: '#FF231F7C',
           sound: 'alert.wav',
         });
       }

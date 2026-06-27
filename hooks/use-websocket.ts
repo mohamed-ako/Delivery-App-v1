@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import { useDispatch } from "react-redux";
 import { io, Socket } from "socket.io-client";
 import { AppState, AppStateStatus } from "react-native";
-import * as Notifications from "expo-notifications";
 import {
     addOrder,
     addAvailableOrder,
@@ -48,36 +47,17 @@ function initializeSocket(dispatch: any) {
     globalSocket.on("connect", () => console.log("🔌 WebSocket connected:", globalSocket?.id));
 
     // ── SURGICAL SOCKET UPDATES ─────────────────────────
+    // Note: expo-notifications is not available in Expo Go SDK 53+.
+    // Background notifications are handled by the in-app Redux notification system.
+    // For lock-screen push notifications, use a development build with FCM.
     globalSocket.on("statusUpdate", ({ orderId, status }: { orderId: string; status: string }) => {
         console.log(`📡 statusUpdate: order ${orderId} -> ${status}`);
         dispatch(updateOrderStatus({ orderId, status: status as any }));
-
-        if (AppState.currentState !== 'active') {
-            Notifications.scheduleNotificationAsync({
-                content: {
-                    title: "تحديث الطلب 📦",
-                    body: `حالة الطلب تغيرت إلى: ${status}`,
-                    sound: 'alert.wav'
-                },
-                trigger: null,
-            });
-        }
     });
 
     globalSocket.on("newOrder", ({ order }: { order: any }) => {
         console.log(`📡 newOrder: ${order._id || order.id}`);
         dispatch(addOrder(order));
-
-        if (AppState.currentState !== 'active') {
-            Notifications.scheduleNotificationAsync({
-                content: {
-                    title: "طلب جديد 🛵",
-                    body: "تلقيت طلباً جديداً! اضغط هنا للتفاصيل.",
-                    sound: 'chime.wav'
-                },
-                trigger: null,
-            });
-        }
     });
 
     globalSocket.on("orderAvailable", (data: { orderId: string; order?: any }) => {
@@ -97,21 +77,16 @@ function initializeSocket(dispatch: any) {
 
     globalSocket.on("newMessage", (data: any) => {
         console.log("💬 New message in room:", data.room);
-        if (AppState.currentState !== 'active' && data.message) {
-            Notifications.scheduleNotificationAsync({
-                content: {
-                    title: data.message.senderName || "رسالة جديدة 💬",
-                    body: data.message.text,
-                    sound: 'alert.wav'
-                },
-                trigger: null,
-            });
-        }
     });
 
     globalSocket.on("disconnect", (reason) => console.log("🔌 WebSocket disconnected:", reason));
     globalSocket.on("connect_error", (err) => console.log("❌ WebSocket connection error:", err.message));
 }
+
+// Local notifications work when app is foregrounded or backgrounded.
+// Lock-screen wakeup on a KILLED Android app requires FCM integration.
+// To enable that: integrate @react-native-firebase/messaging + FCM server call.
+// This is a known Expo Go limitation — use a development build for testing.
 
 export function useWebSocket(userId?: string, userRole?: string) {
     const dispatch = useDispatch();

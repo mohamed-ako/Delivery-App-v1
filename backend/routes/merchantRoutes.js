@@ -386,34 +386,40 @@ router.patch('/orders/:orderId/accept', async (req, res) => {
     try {
         const { orderId } = req.params;
 
-        // 1. Find the order in the database
-        const order = await Order.findById(orderId);
+        // 1. Atomic update to prevent race conditions
+        const order = await Order.findOneAndUpdate(
+            { _id: orderId, status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_MERCHANT'] } },
+            { $set: { acceptedByMerchantAt: new Date() } },
+            { new: true }
+        );
+
         if (!order) {
-            return res.status(404).json({ error: "Order not found." });
+            return res.status(409).json({ error: "Order no longer available for acceptance." });
         }
 
-        // 2. Ensure the order is in a valid state to be accepted
-        if (order.status !== 'WAITING_FOR_APPROVAL' && order.status !== 'PENDING_REVIEW') {
-            return res.status(400).json({ error: `Cannot accept order with current status: ${order.status}` });
+        // 2. State Machine transitions
+        if (order.status === 'WAITING_FOR_MERCHANT') {
+            order.status = 'PREPARING'; // Driver already accepted → skip to PREPARING
+        } else {
+            order.status = 'WAITING_FOR_DRIVER';
         }
+        await order.save();
 
-        // 3. Update the state criteria and commit directly to MongoDB
-        order.status = 'PREPARING';
-        await order.save(); // 👈 This pushes the new state to your DB instantly!
-        console.log(`✅ Order ${order._id} updated to PREPARING in DB by merchant.`);
+        console.log(`✅ Order ${order._id} updated to ${order.status} in DB by merchant.`);
 
-        // 4. Retrieve Socket instance from App context for real-time dispatch
+        // 3. Socket emits to exact rooms
         const io = req.app.get('io');
         if (io) {
-            // Alert the client tracking page
-            io.to(`client_${order.client_id}`).emit('orderStatusChanged', { order });
-
-            // Notify drivers that the order is being prepared and will be ready for pickup
-            io.to('drivers').emit('orderUpdate', { orderId: order._id, status: 'PREPARING' });
+            io.to(`client_${order.client_id}`).emit('statusUpdate', { orderId: order._id.toString(), status: order.status });
+            if (order.status === 'WAITING_FOR_DRIVER') {
+                io.to('drivers').emit('orderAvailable', { orderId: order._id.toString() });
+            } else if (order.status === 'PREPARING') {
+                // If it went straight to PREPARING, notify the driver
+                if (order.livreur_id) {
+                    io.to(`client_${order.livreur_id}`).emit('statusUpdate', { orderId: order._id.toString(), status: order.status });
+                }
+            }
         }
-
-        // 5. Fire global change notifier for dashboard grids
-        triggerUpdate(req);
 
         return res.status(200).json({ success: true, order });
     } catch (err) {

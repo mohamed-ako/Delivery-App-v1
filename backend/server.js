@@ -88,7 +88,7 @@ async function notifierChangement(alertType) {
                 lastAlertType = null;
             }
 
-            io.emit('stateUpdate', payload);
+            // State push removed - we use targeted updates per task requirements
         } catch (err) {
             console.error("❌ Failed to broadcast database state update:", err.message);
         }
@@ -234,15 +234,28 @@ io.on('connection', async (socket) => {
 
             console.log(`💬 [${senderRole}] ${sender} -> ${recipientId || '?'} in "${chatRoom}": "${text.substring(0, 30)}..."`);
 
-            // Emit the new message event to ALL connected clients
-            // The chat component creates its own socket (without auth token) and
-            // listens for 'newMessage' events, filtering by room client-side.
-            // Room-targeted emits would break this because the chat socket
-            // doesn't join private rooms.
-            io.emit('newMessage', {
-                room: chatRoom,
-                message: newMessage
-            });
+            // Emit the new message event to targeted rooms instead of global
+            if (order && order.client_id) {
+                io.to(`client_${order.client_id.toString()}`).emit('newMessage', {
+                    room: chatRoom,
+                    message: newMessage
+                });
+            }
+            if (order && order.merchant_id) {
+                const merchant = await Merchant.findById(order.merchant_id).lean();
+                if (merchant && merchant.user_id) {
+                    io.to(`merchant_${merchant.user_id.toString()}`).emit('newMessage', {
+                        room: chatRoom,
+                        message: newMessage
+                    });
+                }
+            }
+            if (order && order.livreur_id) {
+                io.to(`client_${order.livreur_id.toString()}`).emit('newMessage', {
+                    room: chatRoom,
+                    message: newMessage
+                });
+            }
         } catch (err) {
             console.error("❌ Failed to persist message:", err.message);
         }

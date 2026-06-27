@@ -304,19 +304,19 @@ export default function DriverOpportunitiesScreen() {
 
       <View style={s.divider} />
 
-      {/* Deep-link Navigation Buttons - show for all claimed orders */}
-      {(order.dialerUrl || order.googleMapsUrl) && (
+      {/* Deep-link Navigation Buttons - Task 6 implementation */}
+      {(order.status === OrderDbStatus.READY_FOR_PICKUP || order.status === OrderDbStatus.IN_DELIVERY) && (
         <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
-          {order.dialerUrl && (
-            <TouchableOpacity style={s.callBtn} onPress={() => Linking.openURL(order.dialerUrl)}>
+          {order.clientPhone && (
+            <TouchableOpacity style={s.callBtn} onPress={() => Linking.openURL(`https://wa.me/${order.clientPhone.replace(/[\s\-\+]/g, '')}`)}>
               <Phone size={14} color="#FFF" />
-              <Text style={s.callText}>Call Client</Text>
+              <Text style={s.callText}>WhatsApp</Text>
             </TouchableOpacity>
           )}
-          {order.googleMapsUrl && (
-            <TouchableOpacity style={s.mapBtn} onPress={() => Linking.openURL(order.googleMapsUrl)}>
+          {order.location?.coordinates && order.location.coordinates.length >= 2 && (
+            <TouchableOpacity style={s.mapBtn} onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${order.location.coordinates[1]},${order.location.coordinates[0]}`)}>
               <MapPin size={14} color="#FFF" />
-              <Text style={s.mapText}>Map Route</Text>
+              <Text style={s.mapText}>Navigate</Text>
             </TouchableOpacity>
           )}
         </View>

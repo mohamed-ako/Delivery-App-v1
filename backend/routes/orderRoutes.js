@@ -142,8 +142,16 @@ router.get('/available', async (req, res) => {
     try {
         const orders = await Order.find({
             status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER'] }
-        }).sort({ createdAt: -1 });
-        return res.status(200).json(orders);
+        })
+        .populate('client_id', 'nom phone')
+        .sort({ createdAt: -1 });
+
+        const enriched = orders.map(o => {
+            const obj = enrichOrderWithDeepLinks(o);
+            if (obj.client_id?.phone) obj.clientPhone = obj.client_id.phone;
+            return obj;
+        });
+        return res.status(200).json(enriched);
     } catch (err) {
         return res.status(500).json({ error: err.message });
     }
@@ -157,8 +165,16 @@ router.get('/driver/:driverId', async (req, res) => {
         const { driverId } = req.params;
         const orders = await Order.find({
             livreur_id: driverId
-        }).sort({ createdAt: -1 });
-        return res.status(200).json(orders);
+        })
+        .populate('client_id', 'nom phone')
+        .sort({ createdAt: -1 });
+
+        const enriched = orders.map(o => {
+            const obj = enrichOrderWithDeepLinks(o);
+            if (obj.client_id?.phone) obj.clientPhone = obj.client_id.phone;
+            return obj;
+        });
+        return res.status(200).json(enriched);
     } catch (err) {
         return res.status(500).json({ error: err.message });
     }
@@ -245,8 +261,12 @@ router.patch('/:orderId/status', async (req, res) => {
         }
 
         // ── STATE MACHINE VALIDATION ────────────────────
+        // PENDING_REVIEW → WAITING_FOR_DRIVER is allowed because:
+        // The 60s grace period auto-transitions PENDING_REVIEW → WAITING_FOR_APPROVAL on backend,
+        // but the merchant's Accept button sends WAITING_FOR_DRIVER directly.
+        // If the 60s timer hasn't fired yet, we accept the transition anyway.
         const validTransitions = {
-            'PENDING_REVIEW': ['WAITING_FOR_APPROVAL', 'CANCELLED'],
+            'PENDING_REVIEW': ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER', 'CANCELLED'],
             'WAITING_FOR_APPROVAL': ['WAITING_FOR_DRIVER', 'WAITING_FOR_MERCHANT', 'CANCELLED'],
             'WAITING_FOR_DRIVER': ['PREPARING', 'CANCELLED'],
             'WAITING_FOR_MERCHANT': ['PREPARING', 'CANCELLED'],
