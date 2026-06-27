@@ -4,6 +4,8 @@
  * Uses a module-level socket instance that persists forever once created
  * 
  * Features:
+ * - JWT auth token on connect for room-based targeting
+ * - Surgical updates instead of full state replace (setOrders)
  * - alertType detection for localized audio playback triggers
  * - Deep-link navigation strings (googleMapsUrl, dialerUrl) on orders
  * - Order status change notifications
@@ -11,7 +13,14 @@
 import { useEffect, useRef } from "react";
 import { useDispatch } from "react-redux";
 import { io, Socket } from "socket.io-client";
-import { addNotification, removeOrder, setOrders } from "../src/store/orderSlice";
+import {
+    addNotification,
+    addOrder,
+    addAvailableOrder,
+    removeAvailableOrder,
+    removeOrder,
+    updateOrderStatus,
+} from "../src/store/orderSlice";
 
 const SOCKET_URL = "https://sip-splinter-velcro.ngrok-free.dev";
 
@@ -39,7 +48,22 @@ function initializeSocket(dispatch: any) {
     isInitialized = true;
     console.log("🔌 Initializing singleton WebSocket connection...");
 
+    // ── AUTH TOKEN ON CONNECT ────────────────────────────
+    // Read the JWT token from Redux store for room-based targeting.
+    // The backend uses this token to authenticate the socket and
+    // join the appropriate rooms (client_${id}, merchant_${id}, drivers).
+    // This replaces the old io.emit (broadcast to everyone) pattern.
+    const token = (() => {
+        try {
+            const state = require("../src/store/store").store.getState();
+            return state.auth?.token || null;
+        } catch {
+            return null;
+        }
+    })();
+
     globalSocket = io(SOCKET_URL, {
+        auth: { token },
         transports: ["websocket", "polling"],
         reconnection: true,
         reconnectionAttempts: Infinity,
@@ -50,17 +74,45 @@ function initializeSocket(dispatch: any) {
         console.log("🔌 WebSocket connected:", globalSocket?.id);
     });
 
+    // ── SURGICAL SOCKET UPDATES ─────────────────────────
+    // Instead of the heavy setOrders (full replace) approach,
+    // we now use targeted events for specific updates.
+    // This prevents wiping the entire order list on every broadcast.
+
+    // statusUpdate: Patch a single order's status field
+    globalSocket.on("statusUpdate", ({ orderId, status }: { orderId: string; status: string }) => {
+        console.log(`📡 statusUpdate: order ${orderId} -> ${status}`);
+        dispatch(updateOrderStatus({ orderId, nextStatus: status as any }));
+    });
+
+    // newOrder: Add a single new order to the merchant dashboard
+    globalSocket.on("newOrder", ({ order }: { order: any }) => {
+        console.log(`📡 newOrder: ${order._id || order.id}`);
+        dispatch(addOrder(order));
+    });
+
+    // orderAvailable: Add an order ID to the driver feed
+    globalSocket.on("orderAvailable", ({ orderId }: { orderId: string }) => {
+        console.log(`📡 orderAvailable: ${orderId}`);
+        dispatch(addAvailableOrder(orderId));
+    });
+
+    // orderTaken: Remove an order ID from the driver feed
+    globalSocket.on("orderTaken", ({ orderId }: { orderId: string }) => {
+        console.log(`📡 orderTaken: ${orderId}`);
+        dispatch(removeAvailableOrder(orderId));
+    });
+
+    // orderRemoved: Instantly drop an order from all lists
+    globalSocket.on("orderRemoved", ({ orderId }: { orderId: string }) => {
+        console.log(`📡 orderRemoved: ${orderId}`);
+        dispatch(removeOrder(orderId));
+    });
+
+    // Fallback: stateUpdate for full sync (legacy support)
     globalSocket.on("stateUpdate", (data: any) => {
         console.log("📡 WebSocket stateUpdate received:", data.orders?.length, "orders,",
             data.messages ? Object.keys(data.messages).length : 0, "chat rooms");
-
-        // ── REAL-TIME ORDER SYNC ─────────────────────────
-        // Immediately sync incoming orders into Redux store.
-        // This ensures the merchant dashboard shows new orders in real-time
-        // without needing to poll the backend.
-        if (data.orders && Array.isArray(data.orders) && data.orders.length > 0) {
-            dispatch(setOrders(data.orders));
-        }
 
         // ── AUDIO-VISUAL TRIGGER DETECTION ──────────────
         // alertType: 'NEW_ORDER' → high-priority chime
@@ -140,20 +192,6 @@ function initializeSocket(dispatch: any) {
     // Listen for new chat messages and show notifications
     globalSocket.on("newMessage", (data: any) => {
         console.log("💬 New message in room:", data.room, "from:", data.message?.sender);
-    });
-
-    // ── ORDER REMOVED EVENT ──────────────────────────────
-    // CLIENT CANCELLATION OVERRIDE:
-    // When a client cancels an order during the PENDING_REVIEW window,
-    // the backend emits 'orderRemoved' with the orderId.
-    // This listener instantly drops the order from local Redux state
-    // so it disappears from all active order lists without lag.
-    globalSocket.on("orderRemoved", (data: any) => {
-        const orderId = data?.orderId;
-        if (orderId) {
-            console.log(`🗑️ Order removed via WebSocket: ${orderId}`);
-            dispatch(removeOrder(orderId));
-        }
     });
 
     globalSocket.on("disconnect", (reason) => {

@@ -1,5 +1,5 @@
 import { Tabs } from "expo-router";
-import { Layout, ShieldAlert, ShoppingBag } from "lucide-react-native";
+import { Box, Home, Layout, ShieldAlert, ShoppingBag, ShoppingCart, User, UtensilsCrossed } from "lucide-react-native";
 import React, { useEffect } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -48,14 +48,28 @@ export default function MerchantLayoutGateway() {
     }
 
     return (
-        <Tabs screenOptions={{ tabBarActiveTintColor: "#e67e22", tabBarInactiveTintColor: "#7f8c8d" }}>
+        <Tabs
+            initialRouteName="orders" // 🚀 FORCES THE ORDERS TAB TO BE THE DEFAULT SCREEN
+            screenOptions={{
+                tabBarActiveTintColor: "#e67e22",
+                tabBarInactiveTintColor: "#7f8c8d"
+            }}
+        >
             <Tabs.Screen
-                name="dashboard"
-                options={{ title: "Store Workspace", tabBarIcon: ({ color }) => <Layout size={20} color={color} /> }}
+                name="orders"
+                options={{ title: "Orders", tabBarIcon: ({ color }) => <ShoppingBag size={20} color={color} /> }}
             />
+
+    
+
             <Tabs.Screen
                 name="menu"
                 options={{ title: "Menu Catalog", tabBarIcon: ({ color }) => <ShoppingBag size={20} color={color} /> }}
+            />
+
+                    <Tabs.Screen
+                name="dashboard"
+                options={{ title: "Store Workspace", tabBarIcon: ({ color }) => <Layout size={20} color={color} /> }}
             />
 
             {/* 🎨 CLIENT HOME (EXACT 1:1) */}
@@ -87,7 +101,6 @@ export default function MerchantLayoutGateway() {
                 name="profile"
                 options={{ href: "/profile", title: "Profile", tabBarIcon: ({ color }) => <User size={20} color={color} /> }}
             />
-
         </Tabs>
     );
 }

@@ -95,8 +95,40 @@ async function notifierChangement(alertType) {
     });
 }
 
+// ── SOCKET AUTH MIDDLEWARE ───────────────────────────────
+// Authenticate every socket connection via JWT token.
+// Decodes { id, role } from the token and attaches to socket.user.
+io.use(async (socket, next) => {
+    const token = socket.handshake.auth.token;
+    if (!token) {
+        // Allow unauthenticated connections for backward compatibility
+        // but they won't join any private rooms
+        return next();
+    }
+    try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        socket.user = decoded; // { userId, role }
+        next();
+    } catch (e) {
+        // Invalid token - allow connection but without auth
+        next();
+    }
+});
+
 io.on('connection', async (socket) => {
     console.log('📱 Live WebSocket Client Linked.');
+
+    // ── ROOM JOINING ──────────────────────────────────────
+    // Each user joins their own private room for targeted emits.
+    // This replaces the old io.emit (broadcast to everyone) pattern.
+    const { userId, role } = socket.user || {};
+    if (userId) {
+        socket.join(`client_${userId}`);      // always join client room
+        if (role === 'MERCHANT') socket.join(`merchant_${userId}`);
+        if (role === 'DRIVER' || role === 'LIVREUR') socket.join('drivers');
+        console.log(`🔐 Socket ${socket.id} joined rooms: client_${userId}${role === 'MERCHANT' ? `, merchant_${userId}` : ''}${role === 'DRIVER' || role === 'LIVREUR' ? ', drivers' : ''}`);
+    }
+
     try {
         const users = await User.find().select('-password').lean();
         const merchants = await Merchant.find().lean();

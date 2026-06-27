@@ -76,6 +76,14 @@ router.post('/', async (req, res) => {
         await newOrder.save();
         console.log(`🕐 New order ${newOrder._id} created at ${newOrder.createdAt.toISOString()}`);
 
+        // ── TARGETED SOCKET EMIT ─────────────────────────
+        // Notify the merchant that a new order has arrived (PENDING_REVIEW → WAITING_FOR_APPROVAL)
+        const io = req.app.get('io');
+        if (io) {
+            io.to(`merchant_${merchantId}`).emit('newOrder', { order: newOrder });
+            console.log(`📡 Emitted newOrder to merchant_${merchantId}`);
+        }
+
         const notifierChangement = req.app.get('notifierChangement');
         if (typeof notifierChangement === 'function') {
             notifierChangement('NEW_ORDER');
@@ -165,6 +173,28 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
         order.acceptedByDriverAt = new Date();
         await order.save();
 
+        // ── TARGETED SOCKET EMITS ────────────────────────
+        // Notify drivers that this order is no longer available
+        const io = req.app.get('io');
+        if (io) {
+            io.to('drivers').emit('orderTaken', { orderId: order._id.toString() });
+            // Notify the merchant that a driver claimed the order
+            if (order.merchant_id) {
+                io.to(`merchant_${order.merchant_id}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: newStatus
+                });
+            }
+            // Notify the client
+            if (order.client_id) {
+                io.to(`client_${order.client_id}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: newStatus
+                });
+            }
+            console.log(`📡 Driver ${driverId} claimed order ${order._id}, new status: ${newStatus}`);
+        }
+
         const notifierChangement = req.app.get('notifierChangement');
         if (notifierChangement) notifierChangement('STATUS_CHANGE');
 
@@ -249,6 +279,30 @@ router.patch('/:orderId/status', async (req, res) => {
         Object.assign(order, updateData);
         await order.save();
 
+        // ── TARGETED SOCKET EMITS ────────────────────────
+        const io = req.app.get('io');
+        if (io) {
+            // Notify the merchant
+            if (order.merchant_id) {
+                io.to(`merchant_${order.merchant_id}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: order.status
+                });
+            }
+            // Notify the client
+            if (order.client_id) {
+                io.to(`client_${order.client_id}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: order.status
+                });
+            }
+            // Notify drivers if order becomes available
+            if (order.status === 'WAITING_FOR_APPROVAL') {
+                io.to('drivers').emit('orderAvailable', { orderId: order._id.toString() });
+            }
+            console.log(`📡 Status update for order ${order._id}: ${order.status}`);
+        }
+
         const notifierChangement = req.app.get('notifierChangement');
         if (notifierChangement) notifierChangement('STATUS_CHANGE');
 
@@ -288,10 +342,19 @@ router.post('/:orderId/client-cancel', async (req, res) => {
         order.cancelledAt = new Date();
         await order.save();
 
-        // Emit 'orderRemoved' Socket.io event so all connected clients instantly drop this order
+        // Emit 'orderRemoved' Socket.io event to targeted rooms
         const io = req.app.get('io');
         if (io) {
-            io.emit('orderRemoved', { orderId: order._id.toString() });
+            // Notify the merchant
+            if (order.merchant_id) {
+                io.to(`merchant_${order.merchant_id}`).emit('orderRemoved', { orderId: order._id.toString() });
+            }
+            // Notify the client
+            if (order.client_id) {
+                io.to(`client_${order.client_id}`).emit('orderRemoved', { orderId: order._id.toString() });
+            }
+            // Notify drivers (in case it was visible)
+            io.to('drivers').emit('orderRemoved', { orderId: order._id.toString() });
             console.log(`📡 Emitted orderRemoved event for order ${order._id}`);
         }
 

@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { Bike, ChefHat, ChevronDown, ChevronRight, Eye, EyeOff, Globe, Languages, Lock, Phone, User as UserIcon, ArrowLeft } from "lucide-react-native";
+import { ArrowLeft, Bike, ChefHat, ChevronDown, ChevronRight, Eye, EyeOff, Globe, Languages, Lock, Phone, User as UserIcon } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -33,7 +33,7 @@ import {
   setSelectedRole
 } from "../src/store/store";
 
-import { C, FONT } from "../constants/theme";
+import { C } from "../constants/theme";
 
 // ─── Types ───────────────────────────────────────────────
 type ViewState = 'LOGIN' | 'CLIENT_REGISTER' | 'PARTNER_SELECTION' | 'PARTNER_REGISTER';
@@ -172,7 +172,9 @@ export default function IndexScreen() {
       const role = action.payload.user?.role || "CLIENT";
       dispatch(setSelectedRole(role));
       if (role === "DRIVER") router.push("/(driver)/opportunities");
-      else if (role === "MERCHANT") router.push("/(merchant)/dashboard");
+      // else if (role === "MERCHANT") router.push("/(merchant)/dashboard");
+      else if (role === "MERCHANT") router.push("/(merchant)/orders");
+
       else router.push("/(client)/home");
     } else {
       const err = action.payload;

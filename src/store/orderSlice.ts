@@ -90,6 +90,7 @@ interface OrderSliceState {
     status: "idle" | "loading" | "succeeded" | "failed";
     error: string | null;
     notifications: Notification[];
+    availableOrders: string[]; // Order IDs available for drivers (surgical updates)
 }
 
 const initialState: OrderSliceState = {
@@ -97,7 +98,8 @@ const initialState: OrderSliceState = {
     cart: [],
     status: "idle",
     error: null,
-    notifications: []
+    notifications: [],
+    availableOrders: []
 };
 
 // Helper to map backend order to frontend DeliveryOrder
@@ -420,6 +422,33 @@ const orderSlice = createSlice({
         addNewOrder(state, action: PayloadAction<any>) {
             state.orders.push(action.payload);
         },
+        // ── SURGICAL SOCKET UPDATES ──────────────────────
+        // These reducers are dispatched by the WebSocket hook for targeted updates
+        // instead of the heavy setOrders (full replace) approach.
+        addOrder(state, action: PayloadAction<any>) {
+            // Add a single new order to the front of the list
+            // Used by 'newOrder' WebSocket event (merchant dashboard)
+            const newOrder = action.payload;
+            const exists = state.orders.some(o => o.id === (newOrder._id || newOrder.id));
+            if (!exists) {
+                state.orders.unshift(newOrder);
+            }
+        },
+        addAvailableOrder(state, action: PayloadAction<string>) {
+            // Add an order ID to the available orders list
+            // Used by 'orderAvailable' WebSocket event (driver feed)
+            if (!state.availableOrders) state.availableOrders = [];
+            if (!state.availableOrders.includes(action.payload)) {
+                state.availableOrders.push(action.payload);
+            }
+        },
+        removeAvailableOrder(state, action: PayloadAction<string>) {
+            // Remove an order ID from the available orders list
+            // Used by 'orderTaken' WebSocket event (driver feed)
+            if (state.availableOrders) {
+                state.availableOrders = state.availableOrders.filter(id => id !== action.payload);
+            }
+        },
         // 🔔 Notification actions
         addNotification(state, action: PayloadAction<Omit<Notification, 'id' | 'timestamp' | 'read'>>) {
             state.notifications.unshift({
@@ -502,6 +531,9 @@ export const {
     clearCart,
     removeFromCart,
     addNewOrder,
+    addOrder,
+    addAvailableOrder,
+    removeAvailableOrder,
     addNotification,
     markNotificationRead,
     clearNotifications

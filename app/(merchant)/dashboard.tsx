@@ -1,7 +1,6 @@
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import {
-  ClipboardList,
   Clock,
   Compass,
   Edit3,
@@ -31,7 +30,6 @@ import {
   TouchableOpacity,
   View
 } from "react-native";
-import OrderMerchantView from "./orders";
 // Import your orders view component cleanly from your components path
 
 import { useDispatch, useSelector } from "react-redux";
@@ -493,7 +491,7 @@ export default function MerchantDashboardView() {
       )}
 
       {/* ─── MASTER HEADER MODULE SELECTOR SWITCHER ─── */}
-      <View style={styles.topBar}>
+      {/* <View style={styles.topBar}>
         <TouchableOpacity
           onPress={() => setCurrentModule("orders")}
           style={[styles.topBarButton, currentModule === "orders" && styles.topBarButtonActive]}
@@ -509,22 +507,25 @@ export default function MerchantDashboardView() {
           <Store size={18} color={currentModule === "profile" ? "#1E293B" : "#94A3B8"} />
           <Text style={[styles.topBarText, currentModule === "profile" && styles.topBarTextActive]}>Store Settings</Text>
         </TouchableOpacity>
-      </View>
+      </View> */}
 
       {/* ─── CONDITIONAL CONTENT RENDERING MATRIX ─── */}
-      {currentModule === "orders" ? (
-        <OrderMerchantView />
-      ) : (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
-          {/* Keep your complete profile render code here */}
-          <View style={{ padding: 16 }}>
-            <Text style={{ fontSize: 16, fontWeight: "bold", color: "#1E293B" }}>Store Management Framework</Text>
-            <Text style={{ fontSize: 13, fontStyle: "italic", textDecorationLine: "underline", paddingTop: 18, textAlign: "center", color: "#28303eff" }}>coming soon!</Text>
 
-            {/* ... Rest of your existing JSX structure for editing and store fields ... */}
-          </View>
-        </ScrollView>
-      )}
+
+      {/* {currentModule === "orders" && ( */}
+
+      {/* //   <OrderMerchantView /> */}
+      {/* // ) : ( */}
+      {/* <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}> */}
+      {/* Keep your complete profile render code here */}
+      {/* <View style={{ padding: 16 }}>
+          <Text style={{ fontSize: 16, fontWeight: "bold", color: "#1E293B" }}>Store Management Framework</Text>
+          <Text style={{ fontSize: 13, fontStyle: "italic", textDecorationLine: "underline", paddingTop: 18, textAlign: "center", color: "#28303eff" }}>coming soon!</Text> */}
+
+      {/* ... Rest of your existing JSX structure for editing and store fields ... */}
+      {/* </View>
+      </ScrollView> */}
+      {/* )} */}
     </ScrollView>
   );
 }
