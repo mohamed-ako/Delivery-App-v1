@@ -143,7 +143,15 @@ const authSlice = createSlice({
       .addCase(loginUserThunk.pending, (state) => { state.status = "loading"; state.error = null; })
       .addCase(loginUserThunk.fulfilled, (state, action) => {
         state.status = "succeeded";
-        state.user = action.payload.user;
+        // ── FIX: Store the token inside the user object ──
+        // The backend returns { user: { id, nom, ... }, token }
+        // We merge the token into the user object so it's accessible
+        // via state.auth.user.token for WebSocket auth and API calls
+        const userData = action.payload.user || {};
+        state.user = {
+          ...userData,
+          token: action.payload.token || null,
+        };
         state.isAuthenticated = true;
       })
       .addCase(loginUserThunk.rejected, (state, action) => {
@@ -152,7 +160,12 @@ const authSlice = createSlice({
       })
       .addCase(registerUserThunk.fulfilled, (state, action) => {
         state.status = "succeeded";
-        state.user = action.payload.user;
+        // ── FIX: Same token merge for registration ──
+        const userData = action.payload.user || {};
+        state.user = {
+          ...userData,
+          token: action.payload.token || null,
+        };
         state.isAuthenticated = true;
       })
       .addCase(fetchUserProfileThunk.fulfilled, (state, action) => {
@@ -260,6 +273,8 @@ export interface DeliveryOrder {
   // New fields for failed-by-client pipeline
   cancellationReason?: string;
   markedAsFailedByClient?: boolean;
+  // Client trust score for merchant display
+  customerTrustScore?: number;
   // Delivery override coordinates
   deliveryOverride?: {
     phoneNumber?: string;

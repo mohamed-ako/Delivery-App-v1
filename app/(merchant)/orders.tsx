@@ -30,7 +30,6 @@ import {
   Alert,
   Animated,
   Easing,
-  Platform,
   SafeAreaView,
   ScrollView,
   StatusBar,
@@ -38,11 +37,11 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View,
+  View
 } from "react-native";
 import { useDispatch, useSelector } from "react-redux";
-import { C, FONT } from "../../constants/theme";
 import { OrderChat } from '../../components/order-chat';
+import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from '../../hooks/use-websocket';
 import { selectMerchantStore } from '../../src/store/merchantSlice';
 import { addNotification, cancelOrderThunk, fetchMerchantOrdersThunk, selectAllOrders, updateOrderStatus } from "../../src/store/orderSlice";
@@ -97,6 +96,7 @@ export default function MerchantOrdersScreen() {
   const dispatch = useDispatch();
   const router = useRouter();
   const currentUser = useSelector((state: RootState) => state.auth.user);
+  const authStatus = useSelector((state: RootState) => state.auth.status);
   const merchantStore = useSelector(selectMerchantStore);
   const rawOrders = useSelector(selectAllOrders);
   const orderStatus = useSelector((state: RootState) => state.orderState?.status);
@@ -119,6 +119,19 @@ export default function MerchantOrdersScreen() {
   useEffect(() => {
     if (targetStoreId) dispatch(fetchMerchantOrdersThunk(targetStoreId) as any);
   }, [targetStoreId, dispatch]);
+
+  // useEffect(() => {
+  //   if (currentUser && targetStoreId) {
+  //     dispatch(fetchMerchantOrdersThunk(targetStoreId) as any);
+  //   }
+  // }, [currentUser?.id]);
+
+  // useEffect(() => {
+  //   if (targetStoreId) {
+  //     console.log("🔄 Chargement initial des commandes pour le store :", targetStoreId);
+  //     dispatch(fetchMerchantOrdersThunk(targetStoreId) as any);
+  //   }
+  // }, [targetStoreId, currentUser, dispatch]);
 
   useEffect(() => {
     const t = setInterval(() => setCurrentTime(Date.now()), 10000);

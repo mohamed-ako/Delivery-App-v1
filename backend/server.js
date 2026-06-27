@@ -88,6 +88,13 @@ async function notifierChangement(alertType) {
                 lastAlertType = null;
             }
 
+            // ── TARGETED ROOM-BASED EMITS ─────────────────
+            // Instead of broadcasting to ALL clients (which causes race conditions
+            // with surgical updates), we emit to specific rooms.
+            // The 'stateUpdate' event is still sent to each connected client
+            // individually for backward compatibility, but the surgical updates
+            // (statusUpdate, newOrder, orderAvailable, etc.) are handled by
+            // the targeted emits in orderRoutes.js.
             io.emit('stateUpdate', payload);
         } catch (err) {
             console.error("❌ Failed to broadcast database state update:", err.message);

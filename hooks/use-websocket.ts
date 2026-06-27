@@ -9,6 +9,11 @@
  * - alertType detection for localized audio playback triggers
  * - Deep-link navigation strings (googleMapsUrl, dialerUrl) on orders
  * - Order status change notifications
+ * 
+ * FIXES:
+ * - Uses store.getState() directly instead of require() for Expo compatibility
+ * - Re-initializes socket when token becomes available (auth completes)
+ * - Waits for auth to complete before connecting with token
  */
 import { useEffect, useRef } from "react";
 import { useDispatch } from "react-redux";
@@ -21,6 +26,7 @@ import {
     removeOrder,
     updateOrderStatus,
 } from "../src/store/orderSlice";
+import { store } from "../src/store/store";
 
 const SOCKET_URL = "https://sip-splinter-velcro.ngrok-free.dev";
 
@@ -50,17 +56,11 @@ function initializeSocket(dispatch: any) {
 
     // ── AUTH TOKEN ON CONNECT ────────────────────────────
     // Read the JWT token from Redux store for room-based targeting.
-    // The backend uses this token to authenticate the socket and
-    // join the appropriate rooms (client_${id}, merchant_${id}, drivers).
-    // This replaces the old io.emit (broadcast to everyone) pattern.
-    const token = (() => {
-        try {
-            const state = require("../src/store/store").store.getState();
-            return state.auth?.token || null;
-        } catch {
-            return null;
-        }
-    })();
+    // Uses store.getState() directly (imported at top) instead of require()
+    // which doesn't work in Expo/React Native bundler.
+    // The token is stored in state.auth.user.token (merged by authSlice).
+    const state = store.getState();
+    const token = state.auth?.user?.token || null;
 
     globalSocket = io(SOCKET_URL, {
         auth: { token },

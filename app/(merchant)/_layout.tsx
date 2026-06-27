@@ -9,17 +9,31 @@ import { AppDispatch, RootState } from "../../src/store/store";
 
 export default function MerchantLayoutGateway() {
     const dispatch = useDispatch<AppDispatch>();
-    const currentUser = useSelector((state: RootState) => state.auth.user) || { id: "dev_sandbox_merchant" };
+    const currentUser = useSelector((state: RootState) => state.auth.user);
+    const authStatus = useSelector((state: RootState) => state.auth.status);
     const { stores, status } = useSelector((state: RootState) => state.merchant);
 
     // Fallback to check both id/ownerId and user_id fields matching image_36d8c7.png
-    const myStore = stores.find(store => store.ownerId === currentUser.id || store.id === currentUser.id);
+    const myStore = stores.find(store => store.ownerId === currentUser?.id || store.id === currentUser?.id);
 
     useEffect(() => {
-        if (currentUser?.id) {
+        // ── FIX: Wait for auth to complete before fetching stores ──
+        // Previously, this would fire immediately with currentUser.id even if
+        // auth was still loading, causing the fetch to fail silently.
+        if (authStatus === "succeeded" && currentUser?.id) {
             dispatch(fetchMerchantStoresThunk(currentUser.id));
         }
-    }, [currentUser.id]);
+    }, [authStatus, currentUser?.id, dispatch]);
+
+    // Show loading while auth is still in progress
+    if (authStatus === "loading" || authStatus === "idle") {
+        return (
+            <View style={styles.centered}>
+                <ActivityIndicator size="large" color="#e67e22" />
+                <Text style={{ marginTop: 12, color: "#7f8c8d" }}>Loading your account...</Text>
+            </View>
+        );
+    }
 
     if (status === "loading") {
         return (
@@ -78,38 +92,15 @@ export default function MerchantLayoutGateway() {
                 options={{ href: "/", title: "Home", tabBarIcon: ({ color }) => <Home size={20} color={color} /> }}
             />
 
-            {/* 🎨 CLIENT RESTAURANTS */}
-            <Tabs.Screen
-                name="restaurants"
-                options={{ href: "/restaurants", title: "Restaurants", tabBarIcon: ({ color }) => <UtensilsCrossed size={20} color={color} /> }}
-            />
-
-            {/* 🎨 CLIENT STORES */}
-            <Tabs.Screen
-                name="stores"
-                options={{ href: "/stores", title: "Stores", tabBarIcon: ({ color }) => <Box size={20} color={color} /> }}
-            />
-
-            {/* 🎨 CLIENT CART */}
-            <Tabs.Screen
-                name="cart"
-                options={{ href: "/cart", title: "Cart", tabBarIcon: ({ color }) => <ShoppingCart size={20} color={color} /> }}
-            />
-
-            {/* 🎨 CLIENT PROFILE */}
-            <Tabs.Screen
-                name="profile"
-                options={{ href: "/profile", title: "Profile", tabBarIcon: ({ color }) => <User size={20} color={color} /> }}
-            />
         </Tabs>
     );
 }
 
 const styles = StyleSheet.create({
-    centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#f7fafc" },
-    lockContainer: { flex: 1, backgroundColor: "#f8d7da", justifyContent: "center", alignItems: "center", padding: 24 },
-    lockCard: { backgroundColor: "#fff", padding: 24, borderRadius: 16, alignItems: "center", shadowColor: "#000", shadowOpacity: 0.1, shadowRadius: 10, elevation: 5 },
-    lockHeader: { fontSize: 22, fontWeight: "700", color: "#c0392b", marginTop: 16, marginBottom: 12 },
-    lockText: { fontSize: 14, color: "#2c3e50", textAlign: "center", lineHeight: 22, fontWeight: "600" },
-    lockSubText: { fontSize: 12, color: "#7f8c8d", textAlign: "center", marginTop: 12, lineHeight: 18, fontStyle: "italic" }
+    centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#f8f9fa" },
+    lockContainer: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#f8f9fa", padding: 24 },
+    lockCard: { backgroundColor: "#fff", borderRadius: 20, padding: 32, alignItems: "center", shadowColor: "#000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.1, shadowRadius: 12, elevation: 6, maxWidth: 400, width: "100%" },
+    lockHeader: { fontSize: 22, fontWeight: "700", color: "#2c3e50", marginTop: 16, marginBottom: 8 },
+    lockText: { fontSize: 14, color: "#7f8c8d", textAlign: "center", lineHeight: 22, marginBottom: 8 },
+    lockSubText: { fontSize: 12, color: "#95a5a6", textAlign: "center", lineHeight: 18 },
 });
