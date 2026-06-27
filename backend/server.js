@@ -88,13 +88,6 @@ async function notifierChangement(alertType) {
                 lastAlertType = null;
             }
 
-            // ── TARGETED ROOM-BASED EMITS ─────────────────
-            // Instead of broadcasting to ALL clients (which causes race conditions
-            // with surgical updates), we emit to specific rooms.
-            // The 'stateUpdate' event is still sent to each connected client
-            // individually for backward compatibility, but the surgical updates
-            // (statusUpdate, newOrder, orderAvailable, etc.) are handled by
-            // the targeted emits in orderRoutes.js.
             io.emit('stateUpdate', payload);
         } catch (err) {
             console.error("❌ Failed to broadcast database state update:", err.message);
@@ -103,21 +96,22 @@ async function notifierChangement(alertType) {
 }
 
 // ── SOCKET AUTH MIDDLEWARE ───────────────────────────────
-// Authenticate every socket connection via JWT token.
-// Decodes { id, role } from the token and attaches to socket.user.
-io.use(async (socket, next) => {
+// Allow unauthenticated connections for the chat component
+// which creates its own socket without auth token.
+// Authenticated sockets get room-based targeting.
+io.use((socket, next) => {
     const token = socket.handshake.auth.token;
     if (!token) {
-        // Allow unauthenticated connections for backward compatibility
-        // but they won't join any private rooms
+        // Allow unauthenticated connections (chat component)
+        socket.user = null;
         return next();
     }
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        socket.user = decoded; // { userId, role }
+        socket.user = jwt.verify(token, JWT_SECRET);
         next();
-    } catch (e) {
-        // Invalid token - allow connection but without auth
+    } catch {
+        // Invalid token - still allow connection but without auth
+        socket.user = null;
         next();
     }
 });
@@ -126,28 +120,46 @@ io.on('connection', async (socket) => {
     console.log('📱 Live WebSocket Client Linked.');
 
     // ── ROOM JOINING ──────────────────────────────────────
-    // Each user joins their own private room for targeted emits.
-    // This replaces the old io.emit (broadcast to everyone) pattern.
-    const { userId, role } = socket.user || {};
-    if (userId) {
-        socket.join(`client_${userId}`);      // always join client room
-        if (role === 'MERCHANT') socket.join(`merchant_${userId}`);
-        if (role === 'DRIVER' || role === 'LIVREUR') socket.join('drivers');
-        console.log(`🔐 Socket ${socket.id} joined rooms: client_${userId}${role === 'MERCHANT' ? `, merchant_${userId}` : ''}${role === 'DRIVER' || role === 'LIVREUR' ? ', drivers' : ''}`);
+    if (socket.user && socket.user.userId) {
+        socket.join(`client_${socket.user.userId}`);
+        if (socket.user.role === 'MERCHANT') socket.join(`merchant_${socket.user.userId}`);
+        if (socket.user.role === 'DRIVER' || socket.user.role === 'LIVREUR') socket.join('drivers');
+        console.log(`🔐 Socket ${socket.id} joined rooms: client_${socket.user.userId}${socket.user.role === 'MERCHANT' ? `, merchant_${socket.user.userId}` : ''}${socket.user.role === 'DRIVER' || socket.user.role === 'LIVREUR' ? ', drivers' : ''}`);
     }
 
+    // ── INITIAL STATE PUSH ────────────────────────────────
+    // Push full database state to newly connected clients
+    // so they don't have to wait for the next notifierChangement broadcast.
     try {
         const users = await User.find().select('-password').lean();
         const merchants = await Merchant.find().lean();
-        const orders = await Order.find().populate('client_id merchant_id livreur_id').limit(50).lean();
-        const deals = await Deal.find({
-            isActive: true,
-            expiresAt: { $gt: new Date() },
-        }).sort({ createdAt: -1 }).limit(20).lean();
+        let orders = [];
+        try {
+            orders = await Order.find()
+                .populate('client_id merchant_id livreur_id')
+                .limit(50)
+                .lean();
+        } catch (populateError) {
+            orders = await Order.find().limit(50).lean();
+        }
+        let deals = [];
+        try {
+            deals = await Deal.find({
+                isActive: true,
+                expiresAt: { $gt: new Date() },
+            }).sort({ createdAt: -1 }).limit(20).lean();
+        } catch (dealError) { }
 
-        socket.emit('stateUpdate', { users, orders, merchants, messages: db_messages, deals });
+        socket.emit('stateUpdate', {
+            users,
+            orders,
+            merchants,
+            messages: db_messages,
+            deals,
+        });
+        console.log(`📡 Pushed initial state to new client ${socket.id}`);
     } catch (err) {
-        console.error("❌ Socket initial push error:", err.message);
+        console.error("❌ Failed to push initial state:", err.message);
     }
 
     // Handle chat messages with separate rooms for client and merchant conversations
@@ -223,12 +235,14 @@ io.on('connection', async (socket) => {
             console.log(`💬 [${senderRole}] ${sender} -> ${recipientId || '?'} in "${chatRoom}": "${text.substring(0, 30)}..."`);
 
             // Emit the new message event to ALL connected clients
+            // The chat component creates its own socket (without auth token) and
+            // listens for 'newMessage' events, filtering by room client-side.
+            // Room-targeted emits would break this because the chat socket
+            // doesn't join private rooms.
             io.emit('newMessage', {
                 room: chatRoom,
                 message: newMessage
             });
-
-            notifierChangement();
         } catch (err) {
             console.error("❌ Failed to persist message:", err.message);
         }
@@ -489,12 +503,12 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
 
         // 2. ACCOUNTABILITY MATRIX: Increment failedOrdersCount + Decrement score_fiabilite
         if (order.client_id) {
-            await User.findByIdAndUpdate(order.client_id, {
-                $inc: {
-                    failedOrdersCount: 1,
-                    score_fiabilite: -10
-                }
-            });
+            const userToUpdate = await User.findById(order.client_id);
+            if (userToUpdate) {
+                userToUpdate.failedOrdersCount = (userToUpdate.failedOrdersCount || 0) + 1;
+                userToUpdate.score_fiabilite = Math.max(0, (userToUpdate.score_fiabilite ?? 100) - 25);
+                await userToUpdate.save();
+            }
         }
 
         // 3. SUPERDEALS COLLECTION: Clone complete failed items array into Deal documents
@@ -536,8 +550,6 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
             }
         }
 
-        // Broadcast with STATUS_CHANGE alert trigger for audio-visual sync
-        notifierChangement('STATUS_CHANGE');
         return res.json({
             success: true,
             message: "Order cancelled and marked as failed by client.",
@@ -611,6 +623,27 @@ app.post('/api/users/:userId/addresses', async (req, res) => {
 // 👤 GET FULL USER PROFILE (for state hydration)
 // Includes order metrics: successfulOrdersCount, failedOrdersCount
 // ==========================================
+app.patch('/api/users/:userId/profile', async (req, res) => {
+    try {
+        const { incrementSuccessfulOrders } = req.body;
+        const update = {};
+        if (incrementSuccessfulOrders) {
+            update.$inc = { successfulOrdersCount: 1 };
+        }
+        
+        const user = await User.findByIdAndUpdate(req.params.userId, update, { new: true }).select('-password');
+        if (!user) return res.status(404).json({ error: "User not found." });
+        
+        return res.json({
+            id: user._id,
+            successfulOrdersCount: user.successfulOrdersCount,
+            score_fiabilite: user.score_fiabilite
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
 app.get('/api/users/:userId/profile', async (req, res) => {
     try {
         const user = await User.findById(req.params.userId).select('-password');
@@ -709,6 +742,8 @@ app.get('/api/orders/failed-deals', async (req, res) => {
         return res.status(500).json({ error: err.message });
     }
 });
+
+// Look for this string configuration inside your code:
 
 app.use('/api/merchants', merchantRoutes);
 app.use('/api/orders', orderRoutes);

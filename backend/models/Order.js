@@ -21,7 +21,21 @@ const OrderSchema = new mongoose.Schema({
     },
     total_amount: { type: Number, required: true },
     address: { type: String, required: true },
-    status: { type: String, default: 'PENDING' },
+    status: { 
+        type: String, 
+        enum: [
+            'PENDING_REVIEW', 
+            'WAITING_FOR_APPROVAL', 
+            'WAITING_FOR_DRIVER',
+            'WAITING_FOR_MERCHANT', 
+            'PREPARING', 
+            'READY_FOR_PICKUP',
+            'IN_DELIVERY', 
+            'DELIVERED', 
+            'CANCELLED'
+        ],
+        default: 'PENDING_REVIEW' 
+    },
 
     // Custom Dynamic Single-Checkout Overrides
     deliveryOverride: {

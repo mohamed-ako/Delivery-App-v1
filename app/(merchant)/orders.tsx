@@ -447,7 +447,7 @@ export default function MerchantOrdersScreen() {
             </TouchableOpacity>
           )}
           {/* TRI-PARTY CHAT GATEKEEPER: Merchant can only chat with driver when driver is assigned */}
-          {(order.status === "IN_DELIVERY" || order.status === "DELIVERED") && (
+          {(order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
             <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
               <MessageCircle size={14} color="#FFF" />
               <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>

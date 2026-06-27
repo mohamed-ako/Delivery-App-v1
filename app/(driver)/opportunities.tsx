@@ -78,14 +78,19 @@ function PulsingDot({ color }: { color: string }) {
 }
 
 const STATUS_META: Record<string, { label: string; color: string; icon: string }> = {
+  PENDING_REVIEW: { label: "Pending Review", color: C.amber, icon: "⏳" },
+  WAITING_FOR_APPROVAL: { label: "Waiting Approval", color: C.amber, icon: "🕐" },
+  WAITING_FOR_DRIVER: { label: "Waiting Driver", color: C.blue, icon: "🛵" },
+  WAITING_FOR_MERCHANT: { label: "Waiting for Merchant", color: C.amber, icon: "⏳" },
+  PREPARING: { label: "Preparing", color: C.blue, icon: "👨‍🍳" },
   READY_FOR_PICKUP: { label: "Ready for Pickup", color: C.blue, icon: "📦" },
   IN_DELIVERY: { label: "Delivering", color: C.emerald, icon: "🚀" },
   DELIVERED: { label: "Completed", color: C.emerald, icon: "✅" },
   CANCELLED: { label: "Cancelled", color: C.red, icon: "❌" },
 };
 
-// Live statuses for driver
-const LIVE_STATUSES = ['READY_FOR_PICKUP', 'IN_DELIVERY'];
+// Live statuses for driver - includes all in-progress statuses after claiming
+const LIVE_STATUSES = ['WAITING_FOR_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'];
 // Past statuses
 const PAST_STATUSES = ['DELIVERED', 'CANCELLED'];
 
@@ -193,8 +198,22 @@ export default function DriverOpportunitiesScreen() {
   const handleMarkDelivered = async (orderId: string) => {
     try {
       await dispatch(updateOrderStatusThunk({ orderId, status: OrderDbStatus.DELIVERED }) as any);
-      dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.DELIVERED }));
+      dispatch(updateOrderStatus({ orderId, status: OrderDbStatus.DELIVERED }));
       dispatch(addNotification({ type: "success", title: "Delivered ✅", message: "Payment of 15 DH added to your balance." }));
+
+      // ── INCREMENT CLIENT SUCCESSFUL ORDERS ──
+      const order = allOrders.find(o => o.id === orderId);
+      if (order?.customerId) {
+        try {
+          await fetch(`https://sip-splinter-velcro.ngrok-free.dev/api/users/${order.customerId}/profile`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ incrementSuccessfulOrders: true })
+          });
+        } catch (err) {
+          console.error("Failed to increment client successful orders:", err);
+        }
+      }
     } catch {
       Alert.alert("Error", "Could not complete delivery.");
     }
@@ -285,8 +304,8 @@ export default function DriverOpportunitiesScreen() {
 
       <View style={s.divider} />
 
-      {/* Deep-link Navigation Buttons */}
-      {(order.status === OrderDbStatus.IN_DELIVERY) && (
+      {/* Deep-link Navigation Buttons - show for all claimed orders */}
+      {(order.dialerUrl || order.googleMapsUrl) && (
         <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
           {order.dialerUrl && (
             <TouchableOpacity style={s.callBtn} onPress={() => Linking.openURL(order.dialerUrl)}>
@@ -471,7 +490,7 @@ export default function DriverOpportunitiesScreen() {
                           <Text style={s.assignText}>Claim Delivery</Text>
                         </TouchableOpacity>
                         {/* TRI-PARTY CHAT GATEKEEPER: Driver cannot chat with merchant until assigned */}
-                        {order.status === "IN_DELIVERY" || order.status === "DELIVERED" ? (
+                        {order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY" ? (
                           <TouchableOpacity style={s.chatSmallBtn} onPress={() => openChat(order.id, `${order.id}-merchant`)}>
                             <MessageCircle size={14} color={C.blue} />
                           </TouchableOpacity>

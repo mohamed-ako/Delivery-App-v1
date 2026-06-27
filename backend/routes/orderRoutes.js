@@ -91,23 +91,25 @@ router.post('/', async (req, res) => {
         await newOrder.save();
         console.log(`🕐 New order ${newOrder._id} created at ${newOrder.createdAt.toISOString()}`);
 
-        // ── TARGETED SOCKET EMIT ─────────────────────────
-        // Notify the merchant that a new order has arrived (PENDING_REVIEW → WAITING_FOR_APPROVAL)
-        // ── FIX: Look up the Merchant document to find the user_id ──
-        // The socket room is merchant_${userId} (User document _id from JWT token),
-        // but merchantId in the request is the Merchant document _id (store ID).
-        // We need to find the Merchant document and emit to merchant_${user_id}.
-        const io = req.app.get('io');
-        if (io) {
-            const targetUserId = await getMerchantUserId(merchantId);
-            io.to(`merchant_${targetUserId}`).emit('newOrder', { order: newOrder });
-            console.log(`📡 Emitted newOrder to merchant_${targetUserId} (store: ${merchantId})`);
-        }
-
-        const notifierChangement = req.app.get('notifierChangement');
-        if (typeof notifierChangement === 'function') {
-            notifierChangement('NEW_ORDER');
-        }
+        // ── TASK 3: 60-SECOND TRANSITION (ONE-TIME SETTIMEOUT) ──
+        setTimeout(async () => {
+            try {
+                const order = await Order.findById(newOrder._id);
+                if (order?.status === 'PENDING_REVIEW') {
+                    order.status = 'WAITING_FOR_APPROVAL';
+                    await order.save();
+                    const io = req.app.get('io');
+                    if (io) {
+                        const merchantUserId = await getMerchantUserId(order.merchant_id);
+                        io.to(`merchant_${merchantUserId}`).emit('newOrder', { order });
+                        io.to('drivers').emit('orderAvailable', { orderId: order._id });
+                        console.log(`📡 Emitted newOrder to merchant_${merchantUserId} and orderAvailable to drivers`);
+                    }
+                }
+            } catch (err) {
+                console.error("60s transition error:", err);
+            }
+        }, 60_000);
 
         return res.status(201).json(newOrder);
     } catch (err) {
@@ -172,55 +174,45 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
             return res.status(400).json({ error: "Driver ID is required." });
         }
 
-        const order = await Order.findById(orderId);
+        // ── RACE CONDITION HANDLER (TASK 4) ──────────────────────
+        const order = await Order.findOneAndUpdate(
+            { _id: orderId, status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER'] } },
+            { $set: { livreur_id: driverId, acceptedByDriverAt: new Date() } },
+            { new: true }
+        );
+        
         if (!order) {
-            return res.status(404).json({ error: "Order not found." });
+            return res.status(409).json({ error: 'Order no longer available' });
         }
 
-        // ── RACE CONDITION HANDLER ──────────────────────
-        // If merchant already accepted → WAITING_FOR_DRIVER → driver accepts → PREPARING
-        // If driver accepts first → WAITING_FOR_MERCHANT
-        let newStatus;
-        if (order.status === 'WAITING_FOR_APPROVAL' || order.status === 'WAITING_FOR_DRIVER') {
-            // Driver accepts first (or merchant already accepted)
-            newStatus = order.status === 'WAITING_FOR_DRIVER' ? 'PREPARING' : 'WAITING_FOR_MERCHANT';
+        // Auto-skip to PREPARING if merchant already accepted
+        if (order.status === 'WAITING_FOR_DRIVER') {
+            order.status = 'PREPARING';
         } else {
-            return res.status(400).json({
-                error: `Order cannot be assigned in current status: ${order.status}`
-            });
+            order.status = 'WAITING_FOR_MERCHANT';
         }
-
-        order.livreur_id = driverId;
-        order.status = newStatus;
-        order.acceptedByDriverAt = new Date();
         await order.save();
 
         // ── TARGETED SOCKET EMITS ────────────────────────
-        // Notify drivers that this order is no longer available
         const io = req.app.get('io');
         if (io) {
             io.to('drivers').emit('orderTaken', { orderId: order._id.toString() });
-            // Notify the merchant that a driver claimed the order
-            // ── FIX: Use getMerchantUserId to resolve store ID → user ID ──
+            
             if (order.merchant_id) {
                 const merchantUserId = await getMerchantUserId(order.merchant_id);
                 io.to(`merchant_${merchantUserId}`).emit('statusUpdate', {
                     orderId: order._id.toString(),
-                    status: newStatus
+                    status: order.status
                 });
             }
-            // Notify the client
             if (order.client_id) {
                 io.to(`client_${order.client_id}`).emit('statusUpdate', {
                     orderId: order._id.toString(),
-                    status: newStatus
+                    status: order.status
                 });
             }
-            console.log(`📡 Driver ${driverId} claimed order ${order._id}, new status: ${newStatus}`);
+            console.log(`📡 Driver ${driverId} claimed order ${order._id}, new status: ${order.status}`);
         }
-
-        const notifierChangement = req.app.get('notifierChangement');
-        if (notifierChangement) notifierChangement('STATUS_CHANGE');
 
         return res.status(200).json(order);
     } catch (err) {
@@ -242,7 +234,12 @@ router.patch('/:orderId/status', async (req, res) => {
             return res.status(400).json({ error: `Invalid status: ${status}` });
         }
 
-        const order = await Order.findById(orderId);
+        // Race condition prevention for status updates
+        const order = await Order.findOneAndUpdate(
+            { _id: orderId },
+            { $set: { updatedAt: new Date() } },
+            { new: true }
+        );
         if (!order) {
             return res.status(404).json({ error: "Order not found." });
         }
@@ -337,9 +334,6 @@ router.patch('/:orderId/status', async (req, res) => {
             console.log(`📡 Status update for order ${order._id}: ${order.status}`);
         }
 
-        const notifierChangement = req.app.get('notifierChangement');
-        if (notifierChangement) notifierChangement('STATUS_CHANGE');
-
         return res.status(200).json(order);
     } catch (err) {
         return res.status(500).json({ error: err.message });
@@ -394,10 +388,6 @@ router.post('/:orderId/client-cancel', async (req, res) => {
             console.log(`📡 Emitted orderRemoved event for order ${order._id}`);
         }
 
-        // Also trigger standard state update for other changes
-        const notifierChangement = req.app.get('notifierChangement');
-        if (notifierChangement) notifierChangement('STATUS_CHANGE');
-
         return res.status(200).json({
             success: true,
             message: "Order cancelled by client during review window.",
@@ -434,9 +424,6 @@ router.post('/claim-deal/:dealId', async (req, res) => {
             deal.isActive = false;
         }
         await deal.save();
-
-        const notifierChangement = req.app.get('notifierChangement');
-        if (notifierChangement) notifierChangement();
 
         return res.json({
             success: true,
