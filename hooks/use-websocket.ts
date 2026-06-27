@@ -101,10 +101,21 @@ function initializeSocket(dispatch: any) {
         dispatch(addOrder(order));
     });
 
-    // orderAvailable: Add an order ID to the driver feed
-    globalSocket.on("orderAvailable", ({ orderId }: { orderId: string }) => {
-        console.log(`📡 orderAvailable: ${orderId}`);
-        dispatch(addAvailableOrder(orderId));
+    // orderAvailable: Add an order to the driver feed
+    // ── FIX: Handle full order object ──
+    // The backend now sends the full order object so drivers can display it immediately.
+    // If the order object is provided, add it directly to the orders list.
+    // If only the orderId is provided (legacy), just add the ID to availableOrders.
+    globalSocket.on("orderAvailable", (data: { orderId: string; order?: any }) => {
+        console.log(`📡 orderAvailable: ${data.orderId}`, data.order ? "(with full order)" : "(ID only)");
+        if (data.order) {
+            // Full order object provided - add it directly to the orders list
+            // so the driver can display it immediately without waiting for a fetch
+            dispatch(addOrder(data.order));
+        } else {
+            // Legacy: only orderId provided
+            dispatch(addAvailableOrder(data.orderId));
+        }
     });
 
     // orderTaken: Remove an order ID from the driver feed
@@ -120,6 +131,10 @@ function initializeSocket(dispatch: any) {
     });
 
     // Fallback: stateUpdate for full sync (legacy support)
+    // ── FIX: Also update the Redux store with incoming orders ──
+    // Previously this handler only showed notifications but never actually
+    // updated the order list in Redux. Now it dispatches setOrders to
+    // ensure the store stays in sync with the server.
     globalSocket.on("stateUpdate", (data: any) => {
         console.log("📡 WebSocket stateUpdate received:", data.orders?.length, "orders,",
             data.messages ? Object.keys(data.messages).length : 0, "chat rooms");
@@ -133,6 +148,15 @@ function initializeSocket(dispatch: any) {
             audioCallbacks.forEach(cb => {
                 try { cb(data.alertType); } catch (e) { /* silent */ }
             });
+        }
+
+        // ── UPDATE REDUX STORE WITH INCOMING ORDERS ────
+        // This ensures the store stays in sync with the server's full state.
+        // Previously this was missing, so stateUpdate events were effectively ignored.
+        if (data.orders && Array.isArray(data.orders)) {
+            // Use setOrders to merge incoming orders into the store
+            // This replaces existing orders with matching IDs and adds new ones
+            dispatch({ type: "orderState/setOrders", payload: data.orders });
         }
 
         // Check for order status changes and show notifications

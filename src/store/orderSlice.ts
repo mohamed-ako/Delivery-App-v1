@@ -343,11 +343,16 @@ const orderSlice = createSlice({
             // Merges incoming orders into the Redux store, replacing existing orders
             // with matching IDs and adding new ones. This ensures the merchant dashboard
             // shows new orders in real-time without needing to poll.
-            const incomingOrders = action.payload;
-            const incomingIds = new Set(incomingOrders.map(o => o._id || o.id));
+            // ── FIX: Map raw MongoDB orders to DeliveryOrder format ──
+            // The stateUpdate event sends raw MongoDB documents (with _id, merchant_id,
+            // livreur_id, etc.) but the frontend expects DeliveryOrder format (with id,
+            // storeId, driverId, etc.). Without mapping, filters like o.driverId won't match
+            // because the raw order has livreur_id instead of driverId.
+            const incomingOrders = action.payload.map(mapDbOrderToDeliveryOrder);
+            const incomingIds = new Set(incomingOrders.map(o => o.id));
             // Remove stale orders that are no longer in the incoming set
             state.orders = state.orders.filter(o => !incomingIds.has(o.id));
-            // Add incoming orders (they'll be mapped to DeliveryOrder by the thunks)
+            // Add incoming orders (already mapped to DeliveryOrder format)
             state.orders = [...state.orders, ...incomingOrders];
         },
         removeOrder(state, action: PayloadAction<string>) {

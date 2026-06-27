@@ -14,7 +14,7 @@ async function getMerchantUserId(merchantId) {
     try {
         const merchantDoc = await Merchant.findById(merchantId).select('user_id').lean();
         return merchantDoc?.user_id?.toString() || merchantId.toString();
-    } catch {
+    } catch (e) {
         return merchantId.toString();
     }
 }
@@ -132,13 +132,14 @@ router.get('/client/:clientId', async (req, res) => {
 
 // ─── GET AVAILABLE ORDERS FOR DRIVERS ────────────────────
 // DRIVER FEED QUERY CONSTRAINT:
-// Drivers must ONLY see orders in WAITING_FOR_APPROVAL status.
+// Drivers see orders in WAITING_FOR_APPROVAL (not yet accepted by merchant)
+// AND WAITING_FOR_DRIVER (merchant accepted, waiting for driver to claim).
 // Orders in PENDING_REVIEW are in the 60s client grace window and must NOT be visible.
 // Orders CANCELLED by client must also be excluded.
 router.get('/available', async (req, res) => {
     try {
         const orders = await Order.find({
-            status: { $in: ['WAITING_FOR_APPROVAL'] }
+            status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER'] }
         }).sort({ createdAt: -1 });
         return res.status(200).json(orders);
     } catch (err) {
@@ -147,12 +148,13 @@ router.get('/available', async (req, res) => {
 });
 
 // ─── GET ORDERS CLAIMED BY A DRIVER ──────────────────────
+// Returns ALL orders assigned to this driver, including past (DELIVERED, CANCELLED)
+// so the driver can see their history/trip history.
 router.get('/driver/:driverId', async (req, res) => {
     try {
         const { driverId } = req.params;
         const orders = await Order.find({
-            livreur_id: driverId,
-            status: { $in: ['WAITING_FOR_MERCHANT', 'PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'] }
+            livreur_id: driverId
         }).sort({ createdAt: -1 });
         return res.status(200).json(orders);
     } catch (err) {
@@ -321,8 +323,16 @@ router.patch('/:orderId/status', async (req, res) => {
                 });
             }
             // Notify drivers if order becomes available
-            if (order.status === 'WAITING_FOR_APPROVAL') {
-                io.to('drivers').emit('orderAvailable', { orderId: order._id.toString() });
+            // WAITING_FOR_APPROVAL = new order (after client review window)
+            // WAITING_FOR_DRIVER = merchant accepted, waiting for driver to claim
+            // ── FIX: Send the full order object so drivers can display it immediately ──
+            // Previously only sent orderId, but the driver needs the full order data
+            // to render the card in the available orders list.
+            if (order.status === 'WAITING_FOR_APPROVAL' || order.status === 'WAITING_FOR_DRIVER') {
+                io.to('drivers').emit('orderAvailable', {
+                    orderId: order._id.toString(),
+                    order: order.toObject ? order.toObject() : { ...order }
+                });
             }
             console.log(`📡 Status update for order ${order._id}: ${order.status}`);
         }

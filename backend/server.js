@@ -162,15 +162,22 @@ io.on('connection', async (socket) => {
 
         // ── TRI-PARTY CHAT ACCESS GATEKEEPER ──────────────
         // Rule: Chat is locked for ALL parties unless the order status is
-        // actively 'ASSIGNED_TO_DRIVER' (DRIVER_ASSIGNED) or 'IN_DELIVERY' (EN_ROUTE).
+        // actively in-progress (driver assigned and order is being processed).
         // This blocks client↔driver, merchant↔driver, and client↔merchant chats
         // until a courier is actively assigned and in transit.
+        // Allowed statuses: WAITING_FOR_MERCHANT (driver claimed), PREPARING,
+        // READY_FOR_PICKUP, IN_DELIVERY. DELIVERED and CANCELLED are read-only.
         const extractedOrderId = orderId || chatRoom.split('-')[0];
 
         try {
             const order = await Order.findById(extractedOrderId).lean();
             if (order) {
-                const chatAllowed = order.status === 'ASSIGNED_TO_DRIVER' || order.status === 'IN_DELIVERY';
+                const chatAllowed = [
+                    'WAITING_FOR_MERCHANT',
+                    'PREPARING',
+                    'READY_FOR_PICKUP',
+                    'IN_DELIVERY'
+                ].includes(order.status);
 
                 if (!chatAllowed) {
                     // Block the message — chat restricted until driver is assigned and en route
@@ -468,7 +475,7 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
         if (!order) return res.status(404).json({ error: "Order not found." });
 
         // Only allow on active delivery statuses
-        if (!['READY_FOR_PICKUP', 'ASSIGNED_TO_DRIVER', 'IN_DELIVERY'].includes(order.status)) {
+        if (!['READY_FOR_PICKUP', 'IN_DELIVERY'].includes(order.status)) {
             return res.status(400).json({ error: "Order must be in active delivery state." });
         }
 
