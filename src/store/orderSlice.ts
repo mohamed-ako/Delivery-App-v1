@@ -103,7 +103,8 @@ const initialState: OrderSliceState = {
 };
 
 // Helper to map backend order to frontend DeliveryOrder
-const mapDbOrderToDeliveryOrder = (dbOrder: any): DeliveryOrder => ({
+// Export so WebSocket hook can use it for real-time order mapping
+export const mapDbOrderToDeliveryOrder = (dbOrder: any): DeliveryOrder => ({
     id: dbOrder._id || dbOrder.id,
     customerId: dbOrder.client_id,
     customerName: dbOrder.clientName || "Customer",
@@ -428,10 +429,16 @@ const orderSlice = createSlice({
         addOrder(state, action: PayloadAction<any>) {
             // Add a single new order to the front of the list
             // Used by 'newOrder' WebSocket event (merchant dashboard)
-            const newOrder = action.payload;
-            const exists = state.orders.some(o => o.id === (newOrder._id || newOrder.id));
+            // ── FIX: Map raw MongoDB order to DeliveryOrder format ──
+            // The WebSocket sends raw MongoDB documents (with _id, merchant_id, etc.)
+            // but the frontend expects DeliveryOrder format (with id, storeId, etc.)
+            // Without mapping, the merchant orders page filter (o.storeId === targetStoreId)
+            // won't match because the raw order has merchant_id instead of storeId.
+            const rawOrder = action.payload;
+            const mappedOrder = mapDbOrderToDeliveryOrder(rawOrder);
+            const exists = state.orders.some(o => o.id === mappedOrder.id);
             if (!exists) {
-                state.orders.unshift(newOrder);
+                state.orders.unshift(mappedOrder);
             }
         },
         addAvailableOrder(state, action: PayloadAction<string>) {

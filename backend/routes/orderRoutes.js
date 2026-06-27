@@ -3,6 +3,21 @@ const router = express.Router();
 const mongoose = require('mongoose');
 
 const Order = require('../models/Order');
+const Merchant = require('../models/Merchant');
+
+// ─── HELPER: Get the user_id from a merchant_id (store ID) ──
+// The socket room is merchant_${userId} (User document _id from JWT token),
+// but order.merchant_id is the Merchant document _id (store ID).
+// This helper looks up the Merchant document to find the user_id.
+async function getMerchantUserId(merchantId) {
+    if (!merchantId) return null;
+    try {
+        const merchantDoc = await Merchant.findById(merchantId).select('user_id').lean();
+        return merchantDoc?.user_id?.toString() || merchantId.toString();
+    } catch {
+        return merchantId.toString();
+    }
+}
 
 // ─── VALID STATUSES ──────────────────────────────────────
 const VALID_STATUSES = [
@@ -78,10 +93,15 @@ router.post('/', async (req, res) => {
 
         // ── TARGETED SOCKET EMIT ─────────────────────────
         // Notify the merchant that a new order has arrived (PENDING_REVIEW → WAITING_FOR_APPROVAL)
+        // ── FIX: Look up the Merchant document to find the user_id ──
+        // The socket room is merchant_${userId} (User document _id from JWT token),
+        // but merchantId in the request is the Merchant document _id (store ID).
+        // We need to find the Merchant document and emit to merchant_${user_id}.
         const io = req.app.get('io');
         if (io) {
-            io.to(`merchant_${merchantId}`).emit('newOrder', { order: newOrder });
-            console.log(`📡 Emitted newOrder to merchant_${merchantId}`);
+            const targetUserId = await getMerchantUserId(merchantId);
+            io.to(`merchant_${targetUserId}`).emit('newOrder', { order: newOrder });
+            console.log(`📡 Emitted newOrder to merchant_${targetUserId} (store: ${merchantId})`);
         }
 
         const notifierChangement = req.app.get('notifierChangement');
@@ -179,8 +199,10 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
         if (io) {
             io.to('drivers').emit('orderTaken', { orderId: order._id.toString() });
             // Notify the merchant that a driver claimed the order
+            // ── FIX: Use getMerchantUserId to resolve store ID → user ID ──
             if (order.merchant_id) {
-                io.to(`merchant_${order.merchant_id}`).emit('statusUpdate', {
+                const merchantUserId = await getMerchantUserId(order.merchant_id);
+                io.to(`merchant_${merchantUserId}`).emit('statusUpdate', {
                     orderId: order._id.toString(),
                     status: newStatus
                 });
@@ -283,8 +305,10 @@ router.patch('/:orderId/status', async (req, res) => {
         const io = req.app.get('io');
         if (io) {
             // Notify the merchant
+            // ── FIX: Use getMerchantUserId to resolve store ID → user ID ──
             if (order.merchant_id) {
-                io.to(`merchant_${order.merchant_id}`).emit('statusUpdate', {
+                const merchantUserId = await getMerchantUserId(order.merchant_id);
+                io.to(`merchant_${merchantUserId}`).emit('statusUpdate', {
                     orderId: order._id.toString(),
                     status: order.status
                 });
@@ -346,8 +370,10 @@ router.post('/:orderId/client-cancel', async (req, res) => {
         const io = req.app.get('io');
         if (io) {
             // Notify the merchant
+            // ── FIX: Use getMerchantUserId to resolve store ID → user ID ──
             if (order.merchant_id) {
-                io.to(`merchant_${order.merchant_id}`).emit('orderRemoved', { orderId: order._id.toString() });
+                const merchantUserId = await getMerchantUserId(order.merchant_id);
+                io.to(`merchant_${merchantUserId}`).emit('orderRemoved', { orderId: order._id.toString() });
             }
             // Notify the client
             if (order.client_id) {
