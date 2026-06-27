@@ -48,19 +48,29 @@ export function registerAudioCallback(cb: (alertType: string) => void) {
 }
 
 function initializeSocket(dispatch: any) {
-    if (isInitialized && globalSocket?.connected) return;
+    // ── FIX: Allow re-initialization if token becomes available ──
+    // The first call may happen before auth completes (token is null).
+    // When auth completes, the token becomes available and we need to
+    // reconnect with the token for room-based targeting.
+    const state = store.getState();
+    const token = state.auth?.user?.token || null;
+
+    // If we already have a connected socket with a token, don't reconnect
+    if (isInitialized && globalSocket?.connected) {
+        // Check if the current socket has auth (has token)
+        const currentAuth = (globalSocket as any)?.auth?.token;
+        if (currentAuth || !token) return; // Already authed or no token yet
+        // Token is now available but socket connected without it - reconnect
+        console.log("🔌 Token now available, reconnecting with auth...");
+        globalSocket.disconnect();
+        globalSocket = null;
+        isInitialized = false;
+    }
+
     if (isInitialized) return;
 
     isInitialized = true;
-    console.log("🔌 Initializing singleton WebSocket connection...");
-
-    // ── AUTH TOKEN ON CONNECT ────────────────────────────
-    // Read the JWT token from Redux store for room-based targeting.
-    // Uses store.getState() directly (imported at top) instead of require()
-    // which doesn't work in Expo/React Native bundler.
-    // The token is stored in state.auth.user.token (merged by authSlice).
-    const state = store.getState();
-    const token = state.auth?.user?.token || null;
+    console.log("🔌 Initializing singleton WebSocket connection...", token ? "with auth" : "without auth");
 
     globalSocket = io(SOCKET_URL, {
         auth: { token },

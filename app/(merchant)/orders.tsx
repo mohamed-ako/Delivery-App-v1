@@ -117,8 +117,13 @@ export default function MerchantOrdersScreen() {
   useWebSocket(currentUser?.id, currentUser?.role);
 
   useEffect(() => {
-    if (targetStoreId) dispatch(fetchMerchantOrdersThunk(targetStoreId) as any);
-  }, [targetStoreId, dispatch]);
+    // ── FIX: Pass the USER ID (currentUser.id) instead of STORE ID ──
+    // The backend route GET /merchant/:userId does:
+    //   Merchant.findOne({ user_id: req.params.userId })
+    //   Order.find({ merchant_id: store._id })
+    // So it expects the owner's user ID, not the store's MongoDB _id.
+    if (targetUserId) dispatch(fetchMerchantOrdersThunk(targetUserId) as any);
+  }, [targetUserId, dispatch]);
 
   // useEffect(() => {
   //   if (currentUser && targetStoreId) {

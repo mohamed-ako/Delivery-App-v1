@@ -126,9 +126,11 @@ export default function DriverOpportunitiesScreen() {
     return () => clearInterval(t);
   }, [currentUser?.id, dispatch]);
 
-  // Available orders: unassigned and ready for pickup
+  // Available orders: WAITING_FOR_APPROVAL (merchant approved, needs driver)
+  // The backend only returns WAITING_FOR_APPROVAL orders from /orders/available
+  // Drivers claim these orders to start the delivery pipeline
   const availableOrders = allOrders.filter((o: any) =>
-    o.status === OrderDbStatus.READY_FOR_PICKUP && !o.driverId
+    o.status === OrderDbStatus.WAITING_FOR_APPROVAL && !o.driverId
   );
 
   // Claimed orders: assigned to this driver
