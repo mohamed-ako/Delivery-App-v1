@@ -14,6 +14,7 @@ const Message = require('./models/Message');
 const Deal = require('./models/Deal');
 const merchantRoutes = require('./routes/merchantRoutes');
 const orderRoutes = require('./routes/orderRoutes');
+const { sendPushToUser, sendPushToMany } = require('./services/fcmService');
 
 const app = express();
 app.use(cors());
@@ -255,6 +256,29 @@ io.on('connection', async (socket) => {
                     room: chatRoom,
                     message: newMessage
                 });
+            }
+
+            // ── FCM: Push to recipient when they may be offline ──
+            try {
+                let recipientFcmToken = null;
+                if (recipientId && recipientId !== 'unknown') {
+                    const recipientUser = await User.findById(recipientId).select('fcmToken').lean();
+                    recipientFcmToken = recipientUser?.fcmToken || null;
+                }
+                if (recipientFcmToken) {
+                    await sendPushToUser(recipientFcmToken, {
+                        title: senderName || 'رسالة جديدة',
+                        body: text.length > 80 ? text.substring(0, 80) + '...' : text,
+                        channelId: 'chat',
+                        data: {
+                            orderId: extractedOrderId,
+                            screen: 'chat',
+                            room: chatRoom,
+                        },
+                    });
+                }
+            } catch (fcmErr) {
+                console.error('FCM push error (chat message):', fcmErr.message);
             }
         } catch (err) {
             console.error("❌ Failed to persist message:", err.message);
@@ -751,6 +775,22 @@ app.get('/api/orders/failed-deals', async (req, res) => {
         }));
 
         return res.json({ deals: formattedDeals });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 🔔 FCM TOKEN ENDPOINT
+// Saves the device FCM token to the user document for push delivery.
+// Called on app startup and on token refresh.
+// ==========================================
+app.patch('/api/users/:id/fcm-token', async (req, res) => {
+    try {
+        const { fcmToken } = req.body;
+        if (!fcmToken) return res.status(400).json({ error: "fcmToken is required." });
+        await User.findByIdAndUpdate(req.params.id, { fcmToken });
+        return res.json({ success: true });
     } catch (err) {
         return res.status(500).json({ error: err.message });
     }

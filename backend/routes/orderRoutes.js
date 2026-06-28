@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 
 const Order = require('../models/Order');
 const Merchant = require('../models/Merchant');
+const User = require('../models/User');
+const { sendPushToUser, sendPushToMany } = require('../services/fcmService');
 
 // ─── HELPER: Get the user_id from a merchant_id (store ID) ──
 // The socket room is merchant_${userId} (User document _id from JWT token),
@@ -105,6 +107,36 @@ router.post('/', async (req, res) => {
                         io.to('drivers').emit('orderAvailable', { orderId: order._id });
                         console.log(`📡 Emitted newOrder to merchant_${merchantUserId} and orderAvailable to drivers`);
                     }
+
+                    // ── FCM: Notify merchant + all drivers ──
+                    try {
+                        const merchant = await User.findById(
+                            await getMerchantUserId(order.merchant_id)
+                        );
+                        if (merchant?.fcmToken) {
+                            await sendPushToUser(merchant.fcmToken, {
+                                title: 'طلب جديد 🛵',
+                                body: `طلب جديد من العميل — ${order.total_amount} MAD`,
+                                channelId: 'new-order',
+                                data: { orderId: order._id.toString() },
+                            });
+                        }
+
+                        // Also notify all available drivers
+                        const drivers = await User.find({
+                            role: { $in: ['DRIVER', 'LIVREUR'] },
+                            fcmToken: { $ne: null },
+                        }).select('fcmToken').lean();
+                        const driverTokens = drivers.map(d => d.fcmToken);
+                        await sendPushToMany(driverTokens, {
+                            title: 'طلب متاح 🛵',
+                            body: `طلب جديد بقيمة ${order.total_amount} MAD — اقبل الآن`,
+                            channelId: 'new-order',
+                            data: { orderId: order._id.toString() },
+                        });
+                    } catch (fcmErr) {
+                        console.error('FCM push error (60s transition):', fcmErr.message);
+                    }
                 }
             } catch (err) {
                 console.error("60s transition error:", err);
@@ -143,12 +175,12 @@ router.get('/available', async (req, res) => {
         const orders = await Order.find({
             status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER'] }
         })
-        .populate('client_id', 'nom phone')
+        .populate('client_id', 'nom firstName lastName phone')
         .sort({ createdAt: -1 });
 
         const enriched = orders.map(o => {
             const obj = enrichOrderWithDeepLinks(o);
-            if (obj.client_id?.phone) obj.clientPhone = obj.client_id.phone;
+            if (obj.client_id?.nom) obj.clientPhone = obj.client_id.nom;
             return obj;
         });
         return res.status(200).json(enriched);
@@ -166,12 +198,13 @@ router.get('/driver/:driverId', async (req, res) => {
         const orders = await Order.find({
             livreur_id: driverId
         })
-        .populate('client_id', 'nom phone')
+        .populate('client_id', 'nom firstName lastName phone')
         .sort({ createdAt: -1 });
 
         const enriched = orders.map(o => {
             const obj = enrichOrderWithDeepLinks(o);
-            if (obj.client_id?.phone) obj.clientPhone = obj.client_id.phone;
+            // Expose client phone (nom field) for WhatsApp / dialer deep-links
+            if (obj.client_id?.nom) obj.clientPhone = obj.client_id.nom;
             return obj;
         });
         return res.status(200).json(enriched);
@@ -228,6 +261,21 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
                 });
             }
             console.log(`📡 Driver ${driverId} claimed order ${order._id}, new status: ${order.status}`);
+        }
+
+        // ── FCM: Notify client about driver assignment ──
+        try {
+            const client = await User.findById(order.client_id).select('fcmToken').lean();
+            if (client?.fcmToken) {
+                await sendPushToUser(client.fcmToken, {
+                    title: 'تم تعيين السائق 🛵',
+                    body: 'تم تعيين سائق لطلبك وهو في طريقه',
+                    channelId: 'status-update',
+                    data: { orderId: order._id.toString(), status: order.status },
+                });
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (assign-driver):', fcmErr.message);
         }
 
         return res.status(200).json(order);
@@ -340,11 +388,6 @@ router.patch('/:orderId/status', async (req, res) => {
                 });
             }
             // Notify drivers if order becomes available
-            // WAITING_FOR_APPROVAL = new order (after client review window)
-            // WAITING_FOR_DRIVER = merchant accepted, waiting for driver to claim
-            // ── FIX: Send the full order object so drivers can display it immediately ──
-            // Previously only sent orderId, but the driver needs the full order data
-            // to render the card in the available orders list.
             if (order.status === 'WAITING_FOR_APPROVAL' || order.status === 'WAITING_FOR_DRIVER') {
                 io.to('drivers').emit('orderAvailable', {
                     orderId: order._id.toString(),
@@ -352,6 +395,96 @@ router.patch('/:orderId/status', async (req, res) => {
                 });
             }
             console.log(`📡 Status update for order ${order._id}: ${order.status}`);
+        }
+
+        // ── FCM: Targeted pushes per status ──────────────
+        try {
+            const clientUser = order.client_id
+                ? await User.findById(order.client_id).select('fcmToken').lean()
+                : null;
+
+            const merchantUserIdResolved = order.merchant_id
+                ? await getMerchantUserId(order.merchant_id)
+                : null;
+            const merchantUser = merchantUserIdResolved
+                ? await User.findById(merchantUserIdResolved).select('fcmToken').lean()
+                : null;
+
+            const driverUser = order.livreur_id
+                ? await User.findById(order.livreur_id).select('fcmToken').lean()
+                : null;
+
+            if (order.status === 'WAITING_FOR_DRIVER') {
+                // Merchant accepted — notify all drivers
+                const drivers = await User.find({
+                    role: { $in: ['DRIVER', 'LIVREUR'] },
+                    fcmToken: { $ne: null },
+                }).select('fcmToken').lean();
+                await sendPushToMany(drivers.map(d => d.fcmToken), {
+                    title: 'طلب متاح 🛵',
+                    body: `طلب جديد بقيمة ${order.total_amount} MAD — اقبل الآن`,
+                    channelId: 'new-order',
+                    data: { orderId: order._id.toString() },
+                });
+                // Also notify client that merchant accepted
+                if (clientUser?.fcmToken) {
+                    await sendPushToUser(clientUser.fcmToken, {
+                        title: 'تم قبول طلبك ✅',
+                        body: 'قبل المطعم طلبك وهو يبحث عن سائق',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
+            } else if (order.status === 'PREPARING') {
+                if (clientUser?.fcmToken) {
+                    await sendPushToUser(clientUser.fcmToken, {
+                        title: 'يتم تحضير طلبك 👨‍🍳',
+                        body: 'المطعم يحضر طلبك الآن',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
+            } else if (order.status === 'READY_FOR_PICKUP') {
+                if (driverUser?.fcmToken) {
+                    await sendPushToUser(driverUser.fcmToken, {
+                        title: 'الطلب جاهز للاستلام 📦',
+                        body: 'الطلب جاهز — توجه إلى المطعم',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
+            } else if (order.status === 'IN_DELIVERY') {
+                if (clientUser?.fcmToken) {
+                    await sendPushToUser(clientUser.fcmToken, {
+                        title: 'طلبك في الطريق 🚀',
+                        body: 'السائق في طريقه إليك',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
+            } else if (order.status === 'DELIVERED') {
+                const targets = [clientUser?.fcmToken, merchantUser?.fcmToken].filter(Boolean);
+                await sendPushToMany(targets, {
+                    title: 'تم التوصيل ✅',
+                    body: 'تم توصيل الطلب بنجاح',
+                    channelId: 'status-update',
+                    data: { orderId: order._id.toString(), status: order.status },
+                });
+            } else if (order.status === 'CANCELLED') {
+                const targets = [
+                    clientUser?.fcmToken,
+                    merchantUser?.fcmToken,
+                    driverUser?.fcmToken,
+                ].filter(Boolean);
+                await sendPushToMany(targets, {
+                    title: 'تم إلغاء الطلب ❌',
+                    body: commentaire_refus || 'تم إلغاء الطلب',
+                    channelId: 'status-update',
+                    data: { orderId: order._id.toString(), status: order.status },
+                });
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (status update):', fcmErr.message);
         }
 
         return res.status(200).json(order);

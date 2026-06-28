@@ -12,20 +12,18 @@
  */
 import { useRouter } from "expo-router";
 import { BellRing, Bike, CheckCircle, DollarSign, Landmark, MapPin, MessageCircle, Phone, Search, ToggleLeft, ToggleRight, UserX } from "lucide-react-native";
-import * as Linking from "expo-linking";
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Alert,
-  Animated,
-  Easing,
-  Platform,
-  SafeAreaView,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View
+    Alert,
+    Animated,
+    Easing, Linking, Platform,
+    SafeAreaView,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View
 } from "react-native";
 import { useDispatch, useSelector } from "react-redux";
 import { OrderChat } from "../../components/order-chat";
@@ -33,22 +31,22 @@ import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from "../../hooks/use-websocket";
 import { translations } from "../../src/i18n";
 import {
-  addNotification,
-  assignDriverToOrder,
-  assignDriverToOrderThunk,
-  fetchDriverAvailableOrdersThunk,
-  fetchDriverClaimedOrdersThunk,
-  selectAllOrders,
-  updateOrderStatus,
-  updateOrderStatusThunk
+    addNotification,
+    assignDriverToOrder,
+    assignDriverToOrderThunk,
+    fetchDriverAvailableOrdersThunk,
+    fetchDriverClaimedOrdersThunk,
+    selectAllOrders,
+    updateOrderStatus,
+    updateOrderStatusThunk
 } from "../../src/store/orderSlice";
 import {
-  OrderDbStatus,
-  selectCurrentUser,
-  selectDriverOnlineStatus,
-  selectDriverTrustScore,
-  selectLanguage,
-  toggleDriverOnline
+    OrderDbStatus,
+    selectCurrentUser,
+    selectDriverOnlineStatus,
+    selectDriverTrustScore,
+    selectLanguage,
+    toggleDriverOnline
 } from "../../src/store/store";
 
 function FadeSlide({ children, visible }: { children: React.ReactNode; visible: boolean }) {
@@ -314,8 +312,11 @@ export default function DriverOpportunitiesScreen() {
             </TouchableOpacity>
           )}
           {order.location?.coordinates && order.location.coordinates.length >= 2 && (
-            <TouchableOpacity style={s.mapBtn} onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${order.location.coordinates[1]},${order.location.coordinates[0]}`)}>
-              <MapPin size={14} color="#FFF" />
+            <TouchableOpacity style={s.mapBtn} onPress={() => {
+              const mapsUrl = order.googleMapsUrl ||
+                `https://www.google.com/maps/dir/?api=1&destination=${order.location.coordinates[1]},${order.location.coordinates[0]}&travelmode=driving`;
+              Linking.openURL(mapsUrl);
+            }}>              <MapPin size={14} color="#FFF" />
               <Text style={s.mapText}>Navigate</Text>
             </TouchableOpacity>
           )}

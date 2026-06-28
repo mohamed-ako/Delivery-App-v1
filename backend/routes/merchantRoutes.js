@@ -5,7 +5,9 @@ const path = require('path');
 const fs = require('fs');
 const Merchant = require('../models/Merchant');
 const Order = require('../models/Order'); // 👈 ADD THIS MISSING IMPORT!
+const User = require('../models/User');
 const mongoose = require('mongoose');
+const { sendPushToUser, sendPushToMany } = require('../services/fcmService');
 
 // AUTOMATIC DIRECTORY CHECK: Create the directory if it doesn't exist
 const uploadDir = path.join(__dirname, '..', 'uploads');
@@ -419,6 +421,49 @@ router.patch('/orders/:orderId/accept', async (req, res) => {
                     io.to(`client_${order.livreur_id}`).emit('statusUpdate', { orderId: order._id.toString(), status: order.status });
                 }
             }
+        }
+
+        // ── FCM: Notify relevant parties ──────────────────
+        try {
+            // Always notify client
+            const clientUser = await User.findById(order.client_id).select('fcmToken').lean();
+            if (clientUser?.fcmToken) {
+                await sendPushToUser(clientUser.fcmToken, {
+                    title: 'تم قبول طلبك ✅',
+                    body: order.status === 'PREPARING'
+                        ? 'قبل المطعم طلبك وهو يحضره الآن'
+                        : 'قبل المطعم طلبك وهو يبحث عن سائق',
+                    channelId: 'status-update',
+                    data: { orderId: order._id.toString(), status: order.status },
+                });
+            }
+
+            if (order.status === 'WAITING_FOR_DRIVER') {
+                // Notify all drivers that a new order is available
+                const drivers = await User.find({
+                    role: { $in: ['DRIVER', 'LIVREUR'] },
+                    fcmToken: { $ne: null },
+                }).select('fcmToken').lean();
+                await sendPushToMany(drivers.map(d => d.fcmToken), {
+                    title: 'طلب متاح 🛵',
+                    body: `طلب جديد بقيمة ${order.total_amount} MAD — اقبل الآن`,
+                    channelId: 'new-order',
+                    data: { orderId: order._id.toString() },
+                });
+            } else if (order.status === 'PREPARING' && order.livreur_id) {
+                // Driver already claimed — notify driver
+                const driverUser = await User.findById(order.livreur_id).select('fcmToken').lean();
+                if (driverUser?.fcmToken) {
+                    await sendPushToUser(driverUser.fcmToken, {
+                        title: 'المطعم يحضر الطلب 👨‍🍳',
+                        body: 'قبل المطعم الطلب وبدأ التحضير',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (merchant accept):', fcmErr.message);
         }
 
         return res.status(200).json({ success: true, order });

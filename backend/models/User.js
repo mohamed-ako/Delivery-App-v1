@@ -31,7 +31,12 @@ const UserSchema = new mongoose.Schema({
         text: { type: String, required: true },
         latitude: { type: Number, required: true },
         longitude: { type: Number, required: true }
-    }]
+    }],
+
+    // 🔔 FCM Push Token (Firebase Cloud Messaging)
+    // Saved on device startup and refreshed when the token changes.
+    // Used to deliver push notifications to killed/locked devices.
+    fcmToken: { type: String, default: null }
 }, { timestamps: true });
 
 module.exports = mongoose.model('User', UserSchema);

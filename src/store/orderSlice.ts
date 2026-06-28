@@ -91,6 +91,7 @@ interface OrderSliceState {
     error: string | null;
     notifications: Notification[];
     availableOrders: string[]; // Order IDs available for drivers (surgical updates)
+    chat: Record<string, any[]>; // Chat messages keyed by orderId
 }
 
 const initialState: OrderSliceState = {
@@ -99,7 +100,8 @@ const initialState: OrderSliceState = {
     status: "idle",
     error: null,
     notifications: [],
-    availableOrders: []
+    availableOrders: [],
+    chat: {}
 };
 
 // Helper to map backend order to frontend DeliveryOrder
@@ -457,6 +459,14 @@ const orderSlice = createSlice({
         },
         clearNotifications(state) {
             state.notifications = [];
+        },
+        // 💬 Chat message surgical update
+        // Dispatched by WebSocket 'newMessage' listener
+        addMessage(state, action: PayloadAction<{ orderId: string; message: any }>) {
+            const { orderId, message } = action.payload;
+            if (!state.chat) state.chat = {};
+            if (!state.chat[orderId]) state.chat[orderId] = [];
+            state.chat[orderId].push(message);
         }
     },
     extraReducers: (builder) => {
@@ -528,7 +538,8 @@ export const {
     removeAvailableOrder,
     addNotification,
     markNotificationRead,
-    clearNotifications
+    clearNotifications,
+    addMessage
 } = orderSlice.actions;
 
 export default orderSlice.reducer;
@@ -537,3 +548,5 @@ export const selectAllOrders = (state: RootState) => state.orderState?.orders ||
 export const selectCartItems = (state: RootState) => state.orderState?.cart || [];
 export const selectOrderProcessingStatus = (state: RootState) => state.orderState?.status || "idle";
 export const selectNotifications = (state: RootState) => state.orderState?.notifications || [];
+export const selectChatMessages = (orderId: string) => (state: RootState) =>
+    state.orderState?.chat?.[orderId] || [];
