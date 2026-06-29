@@ -10,7 +10,10 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "googleServicesFile": "./GoogleService-Info.plist"
+      "googleServicesFile": "./GoogleService-Info.plist",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Allow Rif Delivery to access your photos for profile images."
+      }
     },
     "android": {
       "package": "com.siwthayd.deliveryapp",
@@ -33,10 +36,15 @@
       "@react-native-firebase/app",
       "@react-native-firebase/messaging",
       [
-        "@notifee/react-native",
+        "expo-build-properties",
         {
           "ios": {
-            "photoLibraryUsageDescription": "Allow Rif Delivery to access your photos for profile images."
+            "useFrameworks": "static"
+          },
+          "android": {
+            "extraMavenRepos": [
+              "../../node_modules/@notifee/react-native/android/libs"
+            ]
           }
         }
       ],
