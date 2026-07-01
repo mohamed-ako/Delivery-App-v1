@@ -181,9 +181,10 @@ io.on('connection', async (socket) => {
         // Allowed statuses: WAITING_FOR_MERCHANT (driver claimed), PREPARING,
         // READY_FOR_PICKUP, IN_DELIVERY. DELIVERED and CANCELLED are read-only.
         const extractedOrderId = orderId || chatRoom.split('-')[0];
+        let order = null;
 
         try {
-            const order = await Order.findById(extractedOrderId).lean();
+            order = await Order.findById(extractedOrderId).lean();
             if (order) {
                 const chatAllowed = [
                     'WAITING_FOR_MERCHANT',
@@ -257,6 +258,8 @@ io.on('connection', async (socket) => {
                     message: newMessage
                 });
             }
+            // Also emit to the chat room itself (for any sockets that explicitly joined it)
+            io.to(chatRoom).emit('newMessage', { room: chatRoom, message: newMessage });
 
             // ── FCM: Push to recipient when they may be offline ──
             try {
@@ -594,6 +597,25 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
             liquidationCreated: dealsCreated > 0,
             dealsCreated
         });
+
+        // ── FCM: Notify merchant about failed delivery ──
+        try {
+            const Merchant = require('./models/Merchant');
+            const merchantDoc = await Merchant.findById(order.merchant_id).lean();
+            if (merchantDoc?.user_id) {
+                const merchantUser = await User.findById(merchantDoc.user_id).select('fcmToken').lean();
+                if (merchantUser?.fcmToken) {
+                    await sendPushToUser(merchantUser.fcmToken, {
+                        title: 'فشل التوصيل 🚩',
+                        body: `الطلب #${order._id.toString().slice(-6)} — العميل لم يُرد، تم الإلغاء`,
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString() },
+                    });
+                }
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (failed-by-client):', fcmErr.message);
+        }
     } catch (err) {
         console.error("❌ Failed by client processing error:", err.message);
         return res.status(500).json({ error: err.message });
@@ -775,6 +797,33 @@ app.get('/api/orders/failed-deals', async (req, res) => {
         }));
 
         return res.json({ deals: formattedDeals });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 💬 GET CHAT MESSAGE HISTORY FOR A ROOM
+// Used by OrderChat component on mount to load persisted messages.
+// ==========================================
+app.get('/api/messages/:room', async (req, res) => {
+    try {
+        const room = decodeURIComponent(req.params.room);
+        const messages = await Message.find({ room })
+            .sort({ timestamp: 1 })
+            .limit(200)
+            .lean();
+
+        const formatted = messages.map(m => ({
+            sender: m.senderId,
+            text: m.text,
+            timestamp: new Date(m.timestamp).getTime(),
+            senderRole: m.senderRole,
+            recipientId: m.recipientId,
+            senderName: m.senderId,
+        }));
+
+        return res.json({ messages: formatted });
     } catch (err) {
         return res.status(500).json({ error: err.message });
     }

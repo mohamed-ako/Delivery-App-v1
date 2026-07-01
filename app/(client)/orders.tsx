@@ -143,11 +143,11 @@ export default function ClientOrdersScreen() {
    * - If status is beyond PENDING_REVIEW → cancel disabled
    */
   const canCancel = (order: DeliveryOrder) => {
-    // Only allow cancel when status is strictly PENDING_REVIEW
-    if (order.status !== OrderDbStatus.PENDING_REVIEW) return false;
-    // If a driver has already been assigned, block cancellation
-    if (order.driverId) return false;
-    return true;
+    // Client can cancel during the 60s PENDING_REVIEW window
+    // AND during WAITING_FOR_APPROVAL (merchant hasn't accepted yet — order not confirmed)
+    if (order.status === OrderDbStatus.PENDING_REVIEW) return true;
+    if (order.status === OrderDbStatus.WAITING_FOR_APPROVAL && !order.driverId) return true;
+    return false;
   };
 
   // ── DRIVER METADATA MODAL ───────────────────────────
@@ -233,12 +233,22 @@ export default function ClientOrdersScreen() {
       <View style={{ flexDirection: "row", gap: 8 }}>
         {/* CANCEL LAW: Only show cancel button when status is strictly PENDING_REVIEW */}
         {canCancel(order) && (
-          <TouchableOpacity style={s.cancelBtn} onPress={() => handleCancel(order.id)}>
-            <XCircle size={14} color={C.red} />
-            <Text style={s.cancelText}>Cancel</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
+            <TouchableOpacity style={s.cancelBtn} onPress={() => handleCancel(order.id)}>
+              <XCircle size={14} color={C.red} />
+              <Text style={s.cancelText}>Cancel Order</Text>
+            </TouchableOpacity>
+          </View>
         )}
-        {/* TRI-PARTY CHAT GATEKEEPER: Client can chat with driver once driver accepts the order */}
+        {/* Show lock message once order is accepted by merchant or driver */}
+        {!canCancel(order) && !['DELIVERED', 'CANCELLED'].includes(order.status) && (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 8, padding: 8, backgroundColor: C.amberLight, borderRadius: C.radiusXs }}>
+            <Text style={{ fontSize: FONT.xs, color: C.amber, fontWeight: FONT.weight.semibold }}>
+              🔒 Order accepted — cancellation disabled
+            </Text>
+          </View>
+        )}
+        {/* Chat with Driver: from WAITING_FOR_MERCHANT (driver assigned) onwards */}
         {(order.status === "WAITING_FOR_MERCHANT" || order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
           <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
             <MessageCircle size={14} color="#FFF" />
@@ -283,7 +293,12 @@ export default function ClientOrdersScreen() {
             <Text style={s.trustProfileValue}>{currentUser.score_fiabilite ?? 100}%</Text>
             <Text style={s.trustProfileLabel}>Trust Score</Text>
           </View>
-          <View style={s.trustProfileDivider} />
+        </View>
+      )}
+
+
+
+      {/* <View style={s.trustProfileDivider} />
           <View style={s.trustProfileItem}>
             <Text style={[s.trustProfileValue, { color: C.emerald }]}>{currentUser.successfulOrdersCount ?? 0}</Text>
             <Text style={s.trustProfileLabel}>Successful</Text>
@@ -293,8 +308,8 @@ export default function ClientOrdersScreen() {
             <Text style={[s.trustProfileValue, { color: C.red }]}>{currentUser.failedOrdersCount ?? 0}</Text>
             <Text style={s.trustProfileLabel}>Failed</Text>
           </View>
-        </View>
-      )}
+        </View> */}
+
 
       {/* ── GPS TELEMETRY ALERT BANNER ──────────────────── */}
       {/* Intercepts order placements if GPS coordinates are missing */}
@@ -302,7 +317,7 @@ export default function ClientOrdersScreen() {
         <View style={s.gpsAlertBanner}>
           <AlertCircle size={16} color={C.amber} />
           <Text style={s.gpsAlertText}>
-            {missingGpsOrders.length} order{missingGpsOrders.length > 1 ? 's' : ''} missing GPS coordinates. 
+            {missingGpsOrders.length} order{missingGpsOrders.length > 1 ? 's' : ''} missing GPS coordinates.
           </Text>
           <TouchableOpacity style={s.gpsRepingBtn}>
             <Text style={s.gpsRepingText}>Re-ping</Text>

@@ -1,34 +1,40 @@
 /**
  * components/order-chat.tsx
- * Premium full-screen modal chat component
- * Uses the singleton WebSocket from use-websocket hook
- * Supports separate rooms for driver-client and driver-merchant conversations
- * Messages are persisted to MongoDB with senderRole and recipientId
- * Driver-to-Client chat shows a Call button when order is READY
+ * Full-screen modal chat — real-time via the global singleton socket.
+ *
+ * WHY REUSE GLOBAL SOCKET:
+ * The server emits newMessage to targeted rooms (client_X, merchant_X, drivers).
+ * The global socket IS in those rooms (it authenticated with a JWT on startup).
+ * A separate socket would never join those rooms and would miss all messages.
+ *
+ * REAL-TIME FLOW:
+ *  1. On open: join chat room + load history from REST.
+ *  2. Attach stable newMessage listener on global socket.
+ *  3. Poll joinRoom every 2s for 10s (handles socket not ready on mount).
+ *  4. On close: leave room + detach listener.
  */
-import { Phone } from "lucide-react-native";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Phone } from 'lucide-react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { io, Socket } from "socket.io-client";
-import { C, FONT } from "../constants/theme";
+    ActivityIndicator,
+    Alert,
+    KeyboardAvoidingView,
+    Linking,
+    Modal,
+    Platform,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { C, FONT } from '../constants/theme';
+import { getGlobalSocket } from '../hooks/use-websocket';
 
-import { store } from "../src/store/store";
-
-const SOCKET_URL = "https://sip-splinter-velcro.ngrok-free.dev";
+const API_URL = 'https://sip-splinter-velcro.ngrok-free.dev/api';
 
 interface ChatMessage {
   sender: string;
@@ -37,20 +43,22 @@ interface ChatMessage {
   senderRole?: string;
   recipientId?: string;
   senderName?: string;
+  _clientId?: string; // local dedup tag — never sent to server
 }
 
 interface OrderChatProps {
   orderId: string;
   currentUserId: string;
   currentUserName: string;
-  currentUserRole?: "CLIENT" | "DRIVER" | "MERCHANT";
+  currentUserRole?: 'CLIENT' | 'DRIVER' | 'MERCHANT';
   otherUserName: string;
-  otherUserRole?: "CLIENT" | "DRIVER" | "MERCHANT";
+  otherUserRole?: 'CLIENT' | 'DRIVER' | 'MERCHANT';
   otherUserId?: string;
+  /** Raw phone number (nom field) for call / WhatsApp */
+  otherUserPhone?: string;
   onClose: () => void;
   visible: boolean;
   chatRoom: string;
-  /** When true and currentUserRole is DRIVER, shows a Call button */
   orderReadyForCall?: boolean;
 }
 
@@ -58,183 +66,254 @@ export function OrderChat({
   orderId,
   currentUserId,
   currentUserName,
-  currentUserRole = "CLIENT",
+  currentUserRole = 'CLIENT',
   otherUserName,
-  otherUserRole = "CLIENT",
+  otherUserRole = 'CLIENT',
   otherUserId,
+  otherUserPhone,
   onClose,
   visible,
   chatRoom,
   orderReadyForCall = false,
 }: OrderChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [inputText, setInputText] = useState("");
+  const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isConnected, setIsConnected] = useState(false);
-  const socketRef = useRef<Socket | null>(null);
   const scrollRef = useRef<ScrollView>(null);
+  // Track IDs of optimistically-added messages so we can skip the server echo
+  const pendingClientIds = useRef<Set<string>>(new Set());
 
-  // Connect to socket when modal opens
-  useEffect(() => {
-    if (!visible) {
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-      return;
-    }
+  // ── Stable event handlers (useCallback so on/off see the same reference) ──
+  const handleNewMessage = useCallback(
+    (data: any) => {
+      if (data.room !== chatRoom) return;
+      if (!data.message) return;
 
-    const state = store.getState();
-    const token = state.auth?.user?.token;
+      setMessages(prev => {
+        // If this is a server echo of one of our optimistic messages, skip it.
+        // The server never knows our _clientId, so we match by sender + approximate timestamp (±3s).
+        if (data.message.sender === prev[prev.length - 1]?.sender) {
+          const serverTs: number = data.message.timestamp;
+          const matched = Array.from(pendingClientIds.current).some(cid => {
+            // cid format: "senderId_timestamp"
+            const parts = cid.split('_');
+            const clientTs = parseInt(parts[parts.length - 1], 10);
+            return Math.abs(serverTs - clientTs) < 3000;
+          });
+          if (matched) {
+            // Remove the matched clientId so we don't suppress future messages
+            pendingClientIds.current.forEach(cid => {
+              const parts = cid.split('_');
+              const clientTs = parseInt(parts[parts.length - 1], 10);
+              if (Math.abs(serverTs - clientTs) < 3000) pendingClientIds.current.delete(cid);
+            });
+            return prev; // skip — already shown optimistically
+          }
+        }
 
-    const socket = io(SOCKET_URL, {
-      auth: { token },
-      transports: ["websocket", "polling"],
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 2000,
-    });
+        // Standard dedup by sender + timestamp
+        const exists = prev.some(
+          m => m.timestamp === data.message.timestamp && m.sender === data.message.sender,
+        );
+        if (exists) return prev;
+        return [...prev, data.message];
+      });
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    },
+    [chatRoom],
+  );
 
-    socketRef.current = socket;
-
-    socket.on("connect", () => {
-      console.log("💬 Chat socket connected:", socket.id);
-      setIsConnected(true);
-
-      // Join the chat room
-      socket.emit("joinRoom", { room: chatRoom });
-
-      // Request existing messages from MongoDB
-      socket.emit("getMessages", { room: chatRoom });
-    });
-
-    socket.on("stateUpdate", (data: any) => {
-      // Load existing messages from stateUpdate (in-memory fallback)
-      if (data.messages && data.messages[chatRoom]) {
-        setMessages(data.messages[chatRoom]);
-        setIsLoading(false);
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 200);
-      }
-    });
-
-    socket.on("newMessage", (data: any) => {
-      if (data.room === chatRoom && data.message) {
-        setMessages(prev => {
-          const exists = prev.some(m => m.timestamp === data.message.timestamp && m.sender === data.message.sender);
-          if (exists) return prev;
-          return [...prev, data.message];
-        });
-        setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
-      }
-    });
-
-    socket.on("disconnect", () => {
-      console.log("💬 Chat socket disconnected");
-      setIsConnected(false);
-    });
-
-    socket.on("connect_error", (err) => {
-      console.log("💬 Chat socket error:", err.message);
-      setIsLoading(false);
-    });
-
-    // ── TRI-PARTY CHAT GATEKEEPER ERROR HANDLER ────────
-    socket.on("chatError", (data: any) => {
+  const handleChatError = useCallback(
+    (data: any) => {
       if (data.room === chatRoom && data.error) {
-        Alert.alert("🚫 Chat Restricted", data.error);
+        Alert.alert('🚫 Chat Restricted', data.error);
       }
-    });
+    },
+    [chatRoom],
+  );
 
-    // Fallback: if no stateUpdate after 5s, stop loading
-    const timeout = setTimeout(() => setIsLoading(false), 5000);
+  // ── Open / close effect ───────────────────────────────────────────────────
+  useEffect(() => {
+    if (!visible) return;
+
+    let isActive = true;
+
+    // Attach to socket — re-tries until connected
+    const tryAttach = () => {
+      const socket = getGlobalSocket();
+      if (!socket) return;
+      setIsConnected(socket.connected);
+      if (socket.connected) {
+        socket.emit('joinRoom', { room: chatRoom });
+      }
+      socket.off('newMessage', handleNewMessage);
+      socket.off('chatError', handleChatError);
+      socket.on('newMessage', handleNewMessage);
+      socket.on('chatError', handleChatError);
+    };
+
+    tryAttach();
+
+    // Poll joinRoom every 2s for 10s in case socket wasn't ready
+    let pollCount = 0;
+    const poll = setInterval(() => {
+      if (!isActive) { clearInterval(poll); return; }
+      pollCount++;
+      const s = getGlobalSocket();
+      if (s?.connected) {
+        s.emit('joinRoom', { room: chatRoom });
+        setIsConnected(true);
+      }
+      if (pollCount >= 5) clearInterval(poll);
+    }, 2000);
+
+    // Load history from REST endpoint
+    setIsLoading(true);
+    fetch(`${API_URL}/messages/${encodeURIComponent(chatRoom)}`)
+      .then(r => r.json())
+      .then((data: any) => {
+        if (!isActive) return;
+        const history: ChatMessage[] = (data.messages || []).map((m: any) => ({
+          sender: m.senderId || m.sender,
+          text: m.text,
+          timestamp: m.timestamp
+            ? new Date(m.timestamp).getTime()
+            : Date.now(),
+          senderRole: m.senderRole,
+          recipientId: m.recipientId,
+          senderName: m.senderName || m.senderId || m.sender,
+        }));
+        setMessages(history);
+        setIsLoading(false);
+        setTimeout(
+          () => scrollRef.current?.scrollToEnd({ animated: false }),
+          100,
+        );
+      })
+      .catch(() => {
+        if (isActive) setIsLoading(false);
+      });
 
     return () => {
-      clearTimeout(timeout);
-      socket.disconnect();
-      socketRef.current = null;
+      isActive = false;
+      clearInterval(poll);
+      const s = getGlobalSocket();
+      s?.off('newMessage', handleNewMessage);
+      s?.off('chatError', handleChatError);
+      s?.emit('leaveRoom', { room: chatRoom });
     };
-  }, [visible, chatRoom]);
+  }, [visible, chatRoom, handleNewMessage, handleChatError]);
 
+  // ── Send message ──────────────────────────────────────────────────────────
   const handleSend = useCallback(() => {
     const text = inputText.trim();
-    if (!text || !socketRef.current?.connected) return;
+    const socket = getGlobalSocket();
+    if (!text || !socket?.connected) return;
+
+    const ts = Date.now();
+    const clientId = `${currentUserId}_${ts}`;
 
     const message: ChatMessage = {
       sender: currentUserId,
       text,
-      timestamp: Date.now(),
+      timestamp: ts,
       senderRole: currentUserRole,
-      recipientId: otherUserId || "unknown",
+      recipientId: otherUserId || 'unknown',
       senderName: currentUserName,
+      _clientId: clientId,
     };
 
-    socketRef.current.emit("sendMessage", {
+    // Register this optimistic message so the server echo can be suppressed
+    pendingClientIds.current.add(clientId);
+    // Auto-clean after 10s in case the server never echoes
+    setTimeout(() => pendingClientIds.current.delete(clientId), 10_000);
+
+    socket.emit('sendMessage', {
       room: chatRoom,
       orderId,
       message,
       sender: currentUserId,
       senderName: currentUserName,
       senderRole: currentUserRole,
-      recipientId: otherUserId || "unknown",
+      recipientId: otherUserId || 'unknown',
       text,
     });
 
-    // Optimistically add to local state
+    // Optimistic add
     setMessages(prev => [...prev, message]);
-    setInputText("");
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
-  }, [inputText, currentUserId, currentUserName, currentUserRole, otherUserId, chatRoom, orderId]);
+    setInputText('');
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+  }, [
+    inputText,
+    currentUserId,
+    currentUserName,
+    currentUserRole,
+    otherUserId,
+    chatRoom,
+    orderId,
+  ]);
 
+  // ── Deep-link helpers ─────────────────────────────────────────────────────
   const handleCall = useCallback(() => {
-    // Secure call overlay — initiates a private connection without exposing raw numbers
-    Alert.alert(
-      "🔒 Secure Call",
-      "A private encrypted connection will be established. Your phone number will not be shared.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Call Now", onPress: () => {
-          // In production, this would trigger a WebRTC or backend number masking proxy
-          Alert.alert(
-            "📞 Connecting...",
-            "Establishing secure VoIP tunnel via backend proxy. This protects both parties' privacy."
-          );
-        }}
-      ]
+    if (!otherUserPhone) {
+      Alert.alert('No phone', 'Phone number not available.');
+      return;
+    }
+    const clean = otherUserPhone.replace(/[\s\-]/g, '');
+    Linking.openURL(`tel:${clean}`).catch(() =>
+      Alert.alert('Error', 'Could not open dialer.'),
     );
-  }, []);
+  }, [otherUserPhone]);
 
-  const formatTime = (ts: number) => {
-    const d = new Date(ts);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
+  const handleWhatsApp = useCallback(() => {
+    if (!otherUserPhone) {
+      Alert.alert('No phone', 'Phone number not available.');
+      return;
+    }
+    const clean = otherUserPhone.replace(/[\s\-\+]/g, '');
+    const msg = encodeURIComponent('مرحبا، كيف يمكنني مساعدتك؟');
+    Linking.openURL(`https://wa.me/${clean}?text=${msg}`).catch(() =>
+      Alert.alert('Error', 'Could not open WhatsApp.'),
+    );
+  }, [otherUserPhone]);
+
+  // ── Formatting helpers ────────────────────────────────────────────────────
+  const formatTime = (ts: number) =>
+    new Date(ts).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
   const formatDate = (ts: number) => {
     const d = new Date(ts);
     const today = new Date();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
-
-    if (d.toDateString() === today.toDateString()) return "Today";
-    if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-    return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+    if (d.toDateString() === today.toDateString()) return 'Today';
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString([], {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+    });
   };
 
-  // Group messages by date
+  // Group by date
   const groupedMessages: { date: string; messages: ChatMessage[] }[] = [];
-  let currentDate = "";
+  let curDate = '';
   messages.forEach(msg => {
-    const dateLabel = formatDate(msg.timestamp);
-    if (dateLabel !== currentDate) {
-      currentDate = dateLabel;
-      groupedMessages.push({ date: dateLabel, messages: [] });
+    const label = formatDate(msg.timestamp);
+    if (label !== curDate) {
+      curDate = label;
+      groupedMessages.push({ date: label, messages: [] });
     }
     groupedMessages[groupedMessages.length - 1].messages.push(msg);
   });
 
-  const getAvatarLetter = (name: string) => name?.charAt(0)?.toUpperCase() || "?";
-
-  // Determine if Call button should be shown
-  const showCallButton = currentUserRole === "DRIVER" && orderReadyForCall;
+  const letter = (name: string) => name?.charAt(0)?.toUpperCase() || '?';
+  const showCallBtns = orderReadyForCall && !!otherUserPhone;
+  const connected = getGlobalSocket()?.connected ?? false;
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet">
@@ -245,41 +324,54 @@ export function OrderChat({
           <TouchableOpacity style={s.closeBtn} onPress={onClose}>
             <Text style={s.closeBtnText}>← Back</Text>
           </TouchableOpacity>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
             <View style={s.avatar}>
-              <Text style={s.avatarText}>{getAvatarLetter(otherUserName)}</Text>
+              <Text style={s.avatarText}>{letter(otherUserName)}</Text>
             </View>
             <View>
               <Text style={s.headerName}>{otherUserName}</Text>
               <Text style={s.headerStatus}>
-                {isConnected ? "🟢 Online" : "🔴 Offline"}
+                {connected ? '🟢 Online' : '🔴 Connecting...'}
               </Text>
             </View>
           </View>
-          {/* Call button — only for Driver when order is READY */}
-          {showCallButton && (
-            <TouchableOpacity style={s.callBtn} onPress={handleCall} activeOpacity={0.8}>
-              <Phone size={16} color="#FFF" />
-            </TouchableOpacity>
-          )}
-          {!showCallButton && <View style={{ width: 60 }} />}
+
+          {/* Call + WhatsApp buttons in header */}
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {showCallBtns && (
+              <>
+                <TouchableOpacity
+                  style={[s.actionBtn, { backgroundColor: C.blue }]}
+                  onPress={handleCall}
+                >
+                  <Phone size={15} color="#FFF" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[s.actionBtn, { backgroundColor: C.emerald }]}
+                  onPress={handleWhatsApp}
+                >
+                  <Text style={{ fontSize: 15 }}>💬</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
         </View>
 
         <KeyboardAvoidingView
           style={{ flex: 1 }}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           {/* Messages */}
           {isLoading ? (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+            <View style={s.center}>
               <ActivityIndicator size="large" color={C.accent} />
-              <Text style={{ color: C.muted, marginTop: 8, fontSize: FONT.sm }}>Loading messages...</Text>
+              <Text style={s.loadingText}>Loading messages...</Text>
             </View>
           ) : messages.length === 0 ? (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-              <Text style={{ color: C.muted, fontSize: FONT.base }}>No messages yet</Text>
-              <Text style={{ color: C.mutedLight, fontSize: FONT.sm, marginTop: 4 }}>Send a message to start chatting</Text>
+            <View style={s.center}>
+              <Text style={s.emptyText}>No messages yet</Text>
+              <Text style={s.emptySubText}>Send a message to start chatting</Text>
             </View>
           ) : (
             <ScrollView
@@ -298,19 +390,68 @@ export function OrderChat({
                   {group.messages.map((msg, mi) => {
                     const isMe = msg.sender === currentUserId;
                     return (
-                      <View key={`${gi}-${mi}`} style={[s.bubbleRow, isMe ? s.bubbleRowMe : s.bubbleRowOther]}>
+                      <View
+                        key={`${gi}-${mi}`}
+                        style={[
+                          s.bubbleRow,
+                          isMe ? s.bubbleRowMe : s.bubbleRowOther,
+                        ]}
+                      >
                         {!isMe && (
-                          <View style={[s.avatarSmall, { backgroundColor: C.accentLight }]}>
-                            <Text style={[s.avatarSmallText, { color: C.accent }]}>{getAvatarLetter(otherUserName)}</Text>
+                          <View
+                            style={[
+                              s.avatarSmall,
+                              { backgroundColor: C.accentLight },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                s.avatarSmallText,
+                                { color: C.accent },
+                              ]}
+                            >
+                              {letter(otherUserName)}
+                            </Text>
                           </View>
                         )}
-                        <View style={[s.bubble, isMe ? s.bubbleMe : s.bubbleOther]}>
-                          <Text style={[s.bubbleText, isMe ? s.bubbleTextMe : s.bubbleTextOther]}>{msg.text}</Text>
-                          <Text style={[s.bubbleTime, isMe ? s.bubbleTimeMe : s.bubbleTimeOther]}>{formatTime(msg.timestamp)}</Text>
+                        <View
+                          style={[
+                            s.bubble,
+                            isMe ? s.bubbleMe : s.bubbleOther,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              s.bubbleText,
+                              isMe ? s.bubbleTextMe : s.bubbleTextOther,
+                            ]}
+                          >
+                            {msg.text}
+                          </Text>
+                          <Text
+                            style={[
+                              s.bubbleTime,
+                              isMe ? s.bubbleTimeMe : s.bubbleTimeOther,
+                            ]}
+                          >
+                            {formatTime(msg.timestamp)}
+                          </Text>
                         </View>
                         {isMe && (
-                          <View style={[s.avatarSmall, { backgroundColor: C.accent }]}>
-                            <Text style={[s.avatarSmallText, { color: "#FFF" }]}>{getAvatarLetter(currentUserName)}</Text>
+                          <View
+                            style={[
+                              s.avatarSmall,
+                              { backgroundColor: C.accent },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                s.avatarSmallText,
+                                { color: '#FFF' },
+                              ]}
+                            >
+                              {letter(currentUserName)}
+                            </Text>
                           </View>
                         )}
                       </View>
@@ -321,7 +462,7 @@ export function OrderChat({
             </ScrollView>
           )}
 
-          {/* Input */}
+          {/* Input bar */}
           <View style={s.inputBar}>
             <TextInput
               style={s.textInput}
@@ -349,49 +490,101 @@ export function OrderChat({
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.bg },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 12,
     backgroundColor: C.surface,
     borderBottomWidth: 1,
     borderBottomColor: C.borderLight,
+    gap: 8,
   },
-  closeBtn: { paddingVertical: 4, paddingRight: 8 },
-  closeBtnText: { fontSize: FONT.base, color: C.accent, fontWeight: FONT.weight.bold },
-  avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.accentLight, justifyContent: "center", alignItems: "center" },
-  avatarText: { fontSize: FONT.base, fontWeight: FONT.weight.bold, color: C.accent },
-  headerName: { fontSize: FONT.md, fontWeight: FONT.weight.bold, color: C.text },
+  closeBtn: { paddingVertical: 4, paddingRight: 4 },
+  closeBtnText: {
+    fontSize: FONT.base,
+    color: C.accent,
+    fontWeight: FONT.weight.bold,
+  },
+  avatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: C.accentLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  avatarText: {
+    fontSize: FONT.base,
+    fontWeight: FONT.weight.bold,
+    color: C.accent,
+  },
+  headerName: {
+    fontSize: FONT.md,
+    fontWeight: FONT.weight.bold,
+    color: C.text,
+  },
   headerStatus: { fontSize: FONT.xs, color: C.muted },
-  callBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: C.emerald,
-    justifyContent: "center",
-    alignItems: "center",
+  actionBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  dateSeparator: { flexDirection: "row", alignItems: "center", marginVertical: 16 },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  loadingText: { color: C.muted, marginTop: 8, fontSize: FONT.sm },
+  emptyText: { color: C.muted, fontSize: FONT.base },
+  emptySubText: { color: C.mutedLight, fontSize: FONT.sm, marginTop: 4 },
+  dateSeparator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 16,
+  },
   dateLine: { flex: 1, height: 1, backgroundColor: C.borderLight },
-  dateText: { fontSize: FONT.xs, color: C.muted, marginHorizontal: 12, fontWeight: FONT.weight.semibold },
-  bubbleRow: { flexDirection: "row", alignItems: "flex-end", marginBottom: 10, gap: 8 },
-  bubbleRowMe: { justifyContent: "flex-end" },
-  bubbleRowOther: { justifyContent: "flex-start" },
-  avatarSmall: { width: 28, height: 28, borderRadius: 14, justifyContent: "center", alignItems: "center" },
+  dateText: {
+    fontSize: FONT.xs,
+    color: C.muted,
+    marginHorizontal: 12,
+    fontWeight: FONT.weight.semibold,
+  },
+  bubbleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    marginBottom: 10,
+    gap: 8,
+  },
+  bubbleRowMe: { justifyContent: 'flex-end' },
+  bubbleRowOther: { justifyContent: 'flex-start' },
+  avatarSmall: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   avatarSmallText: { fontSize: FONT.xs, fontWeight: FONT.weight.bold },
-  bubble: { maxWidth: "72%", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
+  bubble: {
+    maxWidth: '72%',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 18,
+  },
   bubbleMe: { backgroundColor: C.accent, borderBottomRightRadius: 4 },
   bubbleOther: { backgroundColor: C.surfaceAlt, borderBottomLeftRadius: 4 },
   bubbleText: { fontSize: FONT.base, lineHeight: 20 },
-  bubbleTextMe: { color: "#FFF" },
+  bubbleTextMe: { color: '#FFF' },
   bubbleTextOther: { color: C.text },
   bubbleTime: { fontSize: FONT.xs, marginTop: 4 },
-  bubbleTimeMe: { color: "rgba(255,255,255,0.7)", textAlign: "right" },
+  bubbleTimeMe: { color: 'rgba(255,255,255,0.7)', textAlign: 'right' },
   bubbleTimeOther: { color: C.mutedLight },
   inputBar: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 12,
     paddingVertical: 10,
     backgroundColor: C.surface,
@@ -415,5 +608,9 @@ const s = StyleSheet.create({
     borderRadius: 20,
     marginLeft: 8,
   },
-  sendBtnText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
+  sendBtnText: {
+    color: '#FFF',
+    fontWeight: FONT.weight.bold,
+    fontSize: FONT.sm,
+  },
 });

@@ -2,56 +2,59 @@
  * app/_layout.tsx
  * Expo Router Root Layout
  *
- * Integrates the Redux Store provider, sets up safe area layout wrapping,
- * and configures the native stack navigation engine.
+ * Push notifications via @react-native-firebase/messaging + @notifee/react-native.
+ * setupPushNotifications() is called TWICE:
+ *   1. On first mount — creates channels + registers background handler (no userId needed).
+ *   2. When user logs in — gets FCM token and saves to backend.
  *
- * PUSH NOTIFICATIONS:
- *   Uses @react-native-firebase/messaging + @notifee/react-native.
- *   expo-notifications has been REMOVED — it crashes in Expo Go SDK 53+
- *   and cannot deliver sound notifications to killed/locked Android devices.
- *
- *   Requires a development build:
- *     npx expo prebuild --clean && npx expo run:android
+ * Requires a development build: npx expo run:android
+ * Does NOT work in Expo Go.
  */
 
-import { Stack } from "expo-router";
-import React, { useEffect } from "react";
-import { StatusBar } from "react-native";
-import { SafeAreaProvider } from "react-native-safe-area-context";
-import { Provider, useDispatch, useSelector } from "react-redux";
-import { NotificationBadge } from "../components/notification-badge";
-import { C } from "../constants/theme";
+import { Stack } from 'expo-router';
+import React, { useEffect } from 'react';
+import { StatusBar } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Provider, useSelector } from 'react-redux';
+import { NotificationBadge } from '../components/notification-badge';
+import { C } from '../constants/theme';
 import {
     registerBackgroundMessageHandler,
     setupPushNotifications,
     showLocalNotification,
-} from "../src/notifications/pushService";
-import { selectCurrentUser, store } from "../src/store/store";
+} from '../src/notifications/pushService';
+import { selectCurrentUser, store } from '../src/store/store';
 
-// ── Register background/killed-app FCM handler ───────────────────────────────
-// MUST be at module level (outside any component).
-// This fires when the app is completely killed and an FCM message arrives.
+// ── Register the killed-app FCM handler at module level ──────────────────────
+// This runs synchronously when the JS bundle loads, before any component mounts.
 registerBackgroundMessageHandler();
 
-// ── Inner component that has access to Redux store ───────────────────────────
+// ── Inner component — has Redux context ──────────────────────────────────────
 function AppContent() {
-  const dispatch = useDispatch();
   const currentUser = useSelector(selectCurrentUser);
 
+  // Pass 1: create channels on first mount (no userId needed)
+  useEffect(() => {
+    setupPushNotifications(undefined, undefined).catch(() => {});
+  }, []);
+
+  // Pass 2: save FCM token when user is authenticated
   useEffect(() => {
     if (!currentUser?.id) return;
 
-    // ── Setup FCM on app start (once user is logged in) ──
-    setupPushNotifications(currentUser.id, currentUser.token ?? undefined);
+    setupPushNotifications(
+      currentUser.id,
+      currentUser.token ?? undefined,
+    ).catch(() => {});
 
-    // ── Foreground FCM handler ────────────────────────────
-    // Lazy-load so it's a no-op in Expo Go
-    let unsubscribeForeground: (() => void) | undefined;
+    // Foreground FCM handler — shows notification when app is in foreground
+    let unsubForeground: (() => void) | undefined;
     try {
       const messaging = require('@react-native-firebase/messaging').default;
-      unsubscribeForeground = messaging().onMessage(async (remoteMessage: any) => {
+      unsubForeground = messaging().onMessage(async (remoteMessage: any) => {
         const { title, body } = remoteMessage.notification ?? {};
-        const channelId = remoteMessage.data?.channelId ?? 'status-update';
+        const channelId =
+          (remoteMessage.data?.channelId as any) ?? 'status-update';
         await showLocalNotification({
           title: title ?? 'Rif Delivery',
           body: body ?? '',
@@ -60,35 +63,29 @@ function AppContent() {
         });
       });
     } catch {
-      // Firebase not available (Expo Go) — skip silently
+      // Firebase not available (Expo Go) — no-op
     }
 
     return () => {
-      if (unsubscribeForeground) unsubscribeForeground();
+      if (unsubForeground) unsubForeground();
     };
   }, [currentUser?.id]);
 
   return (
     <SafeAreaProvider style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* Set status bar style globally */}
       <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-
-      {/* Real Expo Router Stack Navigation Engine */}
       <Stack
         screenOptions={{
-          headerShown: false,             // Hides default empty native headers
-          animation: "slide_from_right",  // Smooth mobile native transition lookup
-          contentStyle: { backgroundColor: C.bg }
+          headerShown: false,
+          animation: 'slide_from_right',
+          contentStyle: { backgroundColor: C.bg },
         }}
       >
-        {/* Explicitly define your route layout tree paths */}
         <Stack.Screen name="index" />
         <Stack.Screen name="(client)" />
         <Stack.Screen name="(merchant)" />
         <Stack.Screen name="(driver)" />
       </Stack>
-
-      {/* Global Notification Badge - rendered on top of everything */}
       <NotificationBadge />
     </SafeAreaProvider>
   );

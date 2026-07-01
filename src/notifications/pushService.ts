@@ -2,44 +2,30 @@
  * src/notifications/pushService.ts
  * Firebase Cloud Messaging + Notifee Push Notification Service
  *
- * Handles:
- *  - Permission request (iOS)
- *  - Android notification channel creation
- *  - FCM token retrieval and backend registration
- *  - Local notification display (foreground + background via Notifee)
+ * Works on locked/killed Android and iOS devices — like Uber.
+ * Uses lazy imports so the module loads safely in Expo Go (no crash).
  *
- * Requirements:
- *   - Development build (NOT Expo Go)
+ * Requirements for full push delivery:
+ *   - Development build (NOT Expo Go): npx expo run:android
  *   - google-services.json in project root (Android)
  *   - GoogleService-Info.plist in project root (iOS)
- *   - @react-native-firebase/app + @react-native-firebase/messaging installed
- *   - @notifee/react-native installed
- *
- * To install:
- *   npx expo install @react-native-firebase/app @react-native-firebase/messaging
- *   npx expo install @notifee/react-native
- *   npx expo prebuild --clean
- *   npx expo run:android
+ *   - @react-native-firebase/app + @react-native-firebase/messaging
+ *   - @notifee/react-native
  */
 
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 
 const SERVER_URL = 'https://sip-splinter-velcro.ngrok-free.dev';
 
-// ── Lazy imports (only available in dev builds, not Expo Go) ──────────────────
-// We import lazily so the module can be loaded in Expo Go without crashing.
-// In Expo Go, setupPushNotifications() will return null gracefully.
-
+// ── Lazy imports — safe in Expo Go ───────────────────────────────────────────
 let _messaging: any = null;
 let _notifee: any = null;
 
 function getMessaging() {
   if (_messaging) return _messaging;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     _messaging = require('@react-native-firebase/messaging').default;
   } catch {
-    // Not installed — Expo Go or bare workflow without Firebase
     _messaging = null;
   }
   return _messaging;
@@ -48,7 +34,6 @@ function getMessaging() {
 function getNotifee() {
   if (_notifee) return _notifee;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const n = require('@notifee/react-native');
     _notifee = n.default || n;
   } catch {
@@ -57,44 +42,51 @@ function getNotifee() {
   return _notifee;
 }
 
-// ── Channel IDs ───────────────────────────────────────────────────────────────
 export type PushChannelId = 'new-order' | 'status-update' | 'chat';
 
-// ── Create Android Notification Channels ─────────────────────────────────────
+// ── Create Android notification channels ─────────────────────────────────────
 async function createChannels() {
   const notifee = getNotifee();
   if (!notifee || Platform.OS !== 'android') return;
 
-  // AndroidImportance and AndroidCategory are enums exported by @notifee/react-native
-  const { AndroidImportance, AndroidCategory } = require('@notifee/react-native');
+  try {
+    const { AndroidImportance } = require('@notifee/react-native');
 
-  await notifee.createChannel({
-    id: 'new-order',
-    name: 'New Orders',
-    importance: AndroidImportance.HIGH,
-    sound: 'chime',           // place chime.mp3 in android/app/src/main/res/raw/
-    vibration: true,
-    vibrationPattern: [300, 500, 300, 500],
-  });
+    await notifee.createChannel({
+      id: 'new-order',
+      name: 'New Orders',
+      importance: AndroidImportance.HIGH,
+      sound: 'default',
+      vibration: true,
+      vibrationPattern: [300, 500, 300, 500],
+    });
 
-  await notifee.createChannel({
-    id: 'status-update',
-    name: 'Order Status Updates',
-    importance: AndroidImportance.HIGH,
-    sound: 'alert',           // place alert.mp3 in android/app/src/main/res/raw/
-    vibration: true,
-  });
+    await notifee.createChannel({
+      id: 'status-update',
+      name: 'Order Status Updates',
+      importance: AndroidImportance.HIGH,
+      sound: 'default',
+      vibration: true,
+    });
 
-  await notifee.createChannel({
-    id: 'chat',
-    name: 'Chat Messages',
-    importance: AndroidImportance.HIGH,
-    sound: 'default',
-  });
+    await notifee.createChannel({
+      id: 'chat',
+      name: 'Chat Messages',
+      importance: AndroidImportance.HIGH,
+      sound: 'default',
+      vibration: true,
+    });
+  } catch (err: any) {
+    console.error('Failed to create Notifee channels:', err.message);
+  }
 }
 
 // ── Save FCM token to backend ─────────────────────────────────────────────────
-async function saveFcmTokenToBackend(fcmToken: string, userId: string, authToken?: string) {
+async function saveFcmTokenToBackend(
+  fcmToken: string,
+  userId: string,
+  authToken?: string,
+) {
   try {
     await fetch(`${SERVER_URL}/api/users/${userId}/fcm-token`, {
       method: 'PATCH',
@@ -110,50 +102,59 @@ async function saveFcmTokenToBackend(fcmToken: string, userId: string, authToken
   }
 }
 
-// ── Main Setup ────────────────────────────────────────────────────────────────
 /**
- * Call once on app startup (inside the root component useEffect).
- * Returns the FCM token string, or null if not available.
+ * Call once on app startup — creates channels, requests permissions,
+ * gets the FCM token and saves it to the backend.
  *
- * @param userId    - The logged-in user's MongoDB _id
- * @param authToken - The JWT token for the Authorization header
+ * Safe to call without userId (e.g. before login) — just creates channels.
  */
 export async function setupPushNotifications(
   userId?: string,
   authToken?: string,
 ): Promise<string | null> {
+  // Always create channels (no Firebase needed for this step)
+  await createChannels();
+
   const messaging = getMessaging();
   if (!messaging) {
-    console.log('⚠️  @react-native-firebase/messaging not available (Expo Go or not installed).');
+    console.log('⚠️  Firebase Messaging not available (Expo Go or not installed).');
     return null;
   }
 
   try {
-    // ── iOS Permission ────────────────────────────────────
-    const authStatus = await messaging().requestPermission();
-    const { AuthorizationStatus } = require('@react-native-firebase/messaging');
-    const enabled =
-      authStatus === AuthorizationStatus.AUTHORIZED ||
-      authStatus === AuthorizationStatus.PROVISIONAL;
-
-    if (!enabled) {
-      console.log('Push notification permission denied');
-      return null;
+    // ── Android 13+ POST_NOTIFICATIONS permission ──────
+    if (Platform.OS === 'android') {
+      try {
+        await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS as any,
+        );
+      } catch {
+        // API level < 33, no runtime permission needed
+      }
     }
 
-    // ── Android Channels ──────────────────────────────────
-    await createChannels();
+    // ── iOS permission ─────────────────────────────────
+    if (Platform.OS === 'ios') {
+      const authStatus = await messaging().requestPermission();
+      const { AuthorizationStatus } = require('@react-native-firebase/messaging');
+      const enabled =
+        authStatus === AuthorizationStatus.AUTHORIZED ||
+        authStatus === AuthorizationStatus.PROVISIONAL;
+      if (!enabled) {
+        console.log('Push notification permission denied on iOS');
+        return null;
+      }
+    }
 
-    // ── FCM Token ─────────────────────────────────────────
-    const fcmToken = await messaging().getToken();
+    // ── FCM token ──────────────────────────────────────
+    const fcmToken: string = await messaging().getToken();
     console.log('FCM Token:', fcmToken);
 
     if (userId && fcmToken) {
       await saveFcmTokenToBackend(fcmToken, userId, authToken);
 
-      // Listen for token refresh
       messaging().onTokenRefresh(async (newToken: string) => {
-        console.log('FCM Token refreshed:', newToken);
+        console.log('FCM Token refreshed');
         await saveFcmTokenToBackend(newToken, userId, authToken);
       });
     }
@@ -165,10 +166,10 @@ export async function setupPushNotifications(
   }
 }
 
-// ── Display Local Notification ────────────────────────────────────────────────
 /**
- * Displays a local notification using Notifee.
- * Called from both foreground (onMessage) and background (setBackgroundMessageHandler).
+ * Display a local notification using Notifee.
+ * Works when app is foregrounded or backgrounded.
+ * For killed-app delivery, the background handler calls this too.
  */
 export async function showLocalNotification({
   title,
@@ -185,20 +186,26 @@ export async function showLocalNotification({
   if (!notifee) return;
 
   try {
-    const isNewOrder = channelId === 'new-order';
-
     let androidConfig: any = {
       channelId,
       pressAction: { id: 'default' },
-      sound: isNewOrder ? 'chime' : channelId === 'chat' ? 'default' : 'alert',
+      showTimestamp: true,
     };
 
-    // AndroidCategory is only available in Android builds
     try {
-      const { AndroidCategory } = require('@notifee/react-native');
-      androidConfig.category = AndroidCategory.MESSAGE;
+      const { AndroidImportance, AndroidCategory, AndroidVisibility } =
+        require('@notifee/react-native');
+      androidConfig = {
+        ...androidConfig,
+        importance: AndroidImportance.HIGH,
+        category: AndroidCategory.MESSAGE,
+        // PUBLIC = visible on lock screen with full content
+        visibility: AndroidVisibility.PUBLIC,
+        // fullScreenAction wakes the screen for heads-up display
+        fullScreenAction: { id: 'default' },
+      };
     } catch {
-      // Ignore if not available
+      // older Notifee version — skip
     }
 
     await notifee.displayNotification({
@@ -206,9 +213,15 @@ export async function showLocalNotification({
       body,
       android: androidConfig,
       ios: {
-        sound: isNewOrder ? 'chime.wav' : channelId === 'chat' ? 'default' : 'alert.wav',
-        critical: true,       // plays sound even in Do Not Disturb (iOS)
+        sound: 'default',
+        // critical: true plays sound even in Do Not Disturb (iOS)
+        critical: true,
         criticalVolume: 1.0,
+        foregroundPresentationOptions: {
+          alert: true,
+          sound: true,
+          badge: true,
+        },
       },
       data,
     });
@@ -217,10 +230,9 @@ export async function showLocalNotification({
   }
 }
 
-// ── Background Handler Registration ──────────────────────────────────────────
 /**
- * MUST be called outside any component — at module level in index.js or _layout.tsx.
- * Handles FCM messages when the app is KILLED.
+ * Register the background / killed-app FCM message handler.
+ * MUST be called at module level (outside any React component).
  */
 export function registerBackgroundMessageHandler(): void {
   const messaging = getMessaging();
@@ -228,7 +240,8 @@ export function registerBackgroundMessageHandler(): void {
 
   messaging().setBackgroundMessageHandler(async (remoteMessage: any) => {
     const { title, body } = remoteMessage.notification ?? {};
-    const channelId = (remoteMessage.data?.channelId as PushChannelId) ?? 'status-update';
+    const channelId =
+      (remoteMessage.data?.channelId as PushChannelId) ?? 'status-update';
     await showLocalNotification({
       title: title ?? 'Rif Delivery',
       body: body ?? '',

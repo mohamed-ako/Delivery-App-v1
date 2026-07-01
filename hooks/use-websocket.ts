@@ -26,7 +26,7 @@ import {
     fetchUserOrdersThunk,
     removeAvailableOrder,
     removeOrder,
-    updateOrderStatus,
+    updateOrderStatus
 } from "../src/store/orderSlice";
 import { store } from "../src/store/store";
 
@@ -68,26 +68,72 @@ function initializeSocket(dispatch: any) {
 
     // ── SURGICAL SOCKET UPDATES ────────────────────────────────────────────────
 
-    // Patch one order's status field
+    // Patch one order's status field + show role-aware local notification
     globalSocket.on("statusUpdate", ({ orderId, status }: { orderId: string; status: string }) => {
         console.log(`📡 statusUpdate: order ${orderId} -> ${status}`);
         dispatch(updateOrderStatus({ orderId, status: status as any }));
+
+        const appState = store.getState();
+        const role = appState.auth?.user?.role;
+
+        // English notification map per role + status
+        const notifMap: Record<string, Record<string, { title: string; body: string; channelId: any }>> = {
+            CLIENT: {
+                WAITING_FOR_DRIVER:   { title: 'Order Accepted ✅',       body: 'The store accepted your order and is looking for a driver.',  channelId: 'status-update' },
+                WAITING_FOR_MERCHANT: { title: 'Driver Assigned 🛵',       body: 'A driver has been assigned and is heading to the store.',     channelId: 'status-update' },
+                PREPARING:            { title: 'Order Being Prepared 👨‍🍳', body: 'The store is now preparing your order.',                      channelId: 'status-update' },
+                READY_FOR_PICKUP:     { title: 'Order Ready 📦',           body: 'Your order is ready — the driver is picking it up.',          channelId: 'status-update' },
+                IN_DELIVERY:          { title: 'On the Way 🚀',            body: 'Your order is on the way!',                                   channelId: 'status-update' },
+                DELIVERED:            { title: 'Delivered ✅',             body: 'Your order has been delivered. Enjoy!',                        channelId: 'status-update' },
+                CANCELLED:            { title: 'Order Cancelled ❌',       body: 'Your order has been cancelled.',                              channelId: 'status-update' },
+            },
+            DRIVER: {
+                WAITING_FOR_DRIVER:   { title: 'New Order Available 🛵',   body: 'A new order is available — claim it now!',                    channelId: 'new-order' },
+                PREPARING:            { title: 'Store Accepted Order 👨‍🍳', body: 'The store accepted the order and started preparing.',         channelId: 'status-update' },
+                READY_FOR_PICKUP:     { title: 'Order Ready for Pickup 📦', body: 'The order is ready — go to the store now!',                  channelId: 'status-update' },
+                CANCELLED:            { title: 'Order Cancelled ❌',       body: 'The order has been cancelled.',                               channelId: 'status-update' },
+            },
+            LIVREUR: {
+                WAITING_FOR_DRIVER:   { title: 'New Order Available 🛵',   body: 'A new order is available — claim it now!',                    channelId: 'new-order' },
+                PREPARING:            { title: 'Store Accepted Order 👨‍🍳', body: 'The store accepted the order and started preparing.',         channelId: 'status-update' },
+                READY_FOR_PICKUP:     { title: 'Order Ready for Pickup 📦', body: 'The order is ready — go to the store now!',                  channelId: 'status-update' },
+                CANCELLED:            { title: 'Order Cancelled ❌',       body: 'The order has been cancelled.',                               channelId: 'status-update' },
+            },
+            MERCHANT: {
+                WAITING_FOR_MERCHANT: { title: 'Driver Accepted Order 🛵', body: 'A driver accepted — approve & start preparing.',              channelId: 'status-update' },
+                DELIVERED:            { title: 'Order Delivered ✅',       body: 'The order was delivered successfully.',                        channelId: 'status-update' },
+                CANCELLED:            { title: 'Order Cancelled ❌',       body: 'The order has been cancelled.',                               channelId: 'status-update' },
+            },
+        };
+
+        const roleMap = notifMap[role || ''];
+        if (roleMap?.[status]) {
+            const n = roleMap[status];
+            showLocalNotification({ title: n.title, body: n.body, channelId: n.channelId, data: { orderId } })
+                .catch(() => {});
+            dispatch(addNotification({ type: 'info', title: n.title, message: n.body, orderId }));
+        }
     });
 
     // New order for merchant dashboard
     globalSocket.on("newOrder", ({ order }: { order: any }) => {
         console.log(`📡 newOrder: ${order._id || order.id}`);
         dispatch(addOrder(order));
+        const title = 'New Order 🆕';
+        const body = `New order for ${order.total_amount || '?'} MAD — review it now`;
+        showLocalNotification({ title, body, channelId: 'new-order', data: { orderId: (order._id || order.id)?.toString() } }).catch(() => {});
+        dispatch(addNotification({ type: 'info', title, message: body }));
     });
 
     // Driver feed: new order available to claim
     globalSocket.on("orderAvailable", (data: { orderId: string; order?: any }) => {
         console.log(`📡 orderAvailable: ${data.orderId}`);
         dispatch(addAvailableOrder(data.orderId));
-        // If the full order was sent, also add it to orders array
-        if (data.order) {
-            dispatch(addOrder(data.order));
-        }
+        if (data.order) dispatch(addOrder(data.order));
+        const title = 'Order Available 🛵';
+        const body = 'A new order appeared near you — claim it now!';
+        showLocalNotification({ title, body, channelId: 'new-order', data: { orderId: data.orderId } }).catch(() => {});
+        dispatch(addNotification({ type: 'info', title, message: body }));
     });
 
     // Driver feed: order was claimed by another driver
@@ -114,16 +160,10 @@ function initializeSocket(dispatch: any) {
         // Show a local notification (Notifee) so the user sees it even in background
         // The component-level check (not on this chat screen) is handled by pushService
         // gracefully degrading if Notifee isn't available (Expo Go).
-        const senderName = message.senderName || message.sender || 'رسالة جديدة';
+        const senderName = message.senderName || message.sender || 'New Message';
         const text = message.text || '';
-        showLocalNotification({
-            title: senderName,
-            body: text.length > 80 ? text.substring(0, 80) + '...' : text,
-            channelId: 'chat',
-            data: { orderId, room },
-        }).catch(() => {
-            // Silently ignore if Notifee is not available
-        });
+        const body = text.length > 80 ? text.substring(0, 80) + '...' : text;
+        showLocalNotification({ title: senderName, body, channelId: 'chat', data: { orderId, room } }).catch(() => {});
     });
 
     globalSocket.on("disconnect", (reason: string) =>
@@ -165,4 +205,9 @@ export function useWebSocket(userId?: string, userRole?: string) {
     }, [dispatch]);
 
     return { socket: globalSocket };
+}
+
+/** Exposes the global singleton socket for components that need direct access (e.g. OrderChat). */
+export function getGlobalSocket() {
+    return globalSocket;
 }

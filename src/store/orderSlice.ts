@@ -64,6 +64,9 @@ export interface DeliveryOrder {
     longitude?: number;
     googleMapsUrl?: string;
     dialerUrl?: string;
+    merchantPhone?: string;
+    merchantAddress?: string;
+    merchantMapsUrl?: string;
     driver?: {
         id?: string;
         firstName?: string;
@@ -72,6 +75,10 @@ export interface DeliveryOrder {
         successfulOrdersCount?: number;
         failedOrdersCount?: number;
     };
+    // Merchant / store info for driver pickup navigation
+    merchantPhone?: string;
+    merchantAddress?: string;
+    merchantMapsUrl?: string;
 }
 
 export interface Notification {
@@ -90,8 +97,9 @@ interface OrderSliceState {
     status: "idle" | "loading" | "succeeded" | "failed";
     error: string | null;
     notifications: Notification[];
-    availableOrders: string[]; // Order IDs available for drivers (surgical updates)
-    chat: Record<string, any[]>; // Chat messages keyed by orderId
+    availableOrders: string[];
+    chat: Record<string, any[]>;
+    unreadChat: Record<string, number>; // orderId → unread message count
 }
 
 const initialState: OrderSliceState = {
@@ -101,48 +109,90 @@ const initialState: OrderSliceState = {
     error: null,
     notifications: [],
     availableOrders: [],
-    chat: {}
+    chat: {},
+    unreadChat: {},
 };
 
 // Helper to map backend order to frontend DeliveryOrder
 // Export so WebSocket hook can use it for real-time order mapping
-export const mapDbOrderToDeliveryOrder = (dbOrder: any): DeliveryOrder => ({
-    id: dbOrder._id || dbOrder.id,
-    customerId: dbOrder.client_id,
-    customerName: dbOrder.clientName || "Customer",
-    customerPhone: dbOrder.deliveryOverride?.phoneNumber || "",
-    storeId: dbOrder.merchant_id || dbOrder.storeId,
-    storeName: dbOrder.items?.[0]?.productName ? `Order from ${dbOrder.items[0].productName}...` : "Merchant Order",
-    storeNeighborhood: "Al Hoceima Center",
-    deliveryLandmark: dbOrder.address || "",
-    items: (dbOrder.items || []).map((it: any) => ({
-        itemId: it._id,
-        name: it.productName,
-        quantity: it.quantity,
-        price: it.price
-    })),
-    subtotal: dbOrder.total_amount || 0,
-    deliveryFee: 15,
-    total: (dbOrder.total_amount || 0) + 15,
-    status: dbOrder.status,
-    driverId: dbOrder.livreur_id || dbOrder.driverId,
-    createdAt: dbOrder.createdAt || new Date().toISOString(),
-    customerTrustScore: dbOrder.customerTrustScore ?? dbOrder.clientTrustScore ?? undefined,
-    cancellationReason: dbOrder.cancellationReason ?? dbOrder.commentaire_refus ?? undefined,
-    googleMapsUrl: dbOrder.googleMapsUrl ?? undefined,
-    dialerUrl: dbOrder.dialerUrl ?? undefined,
-    latitude: dbOrder.latitude ?? undefined,
-    longitude: dbOrder.longitude ?? undefined,
-    markedAsFailedByClient: dbOrder.markedAsFailedByClient ?? undefined,
-    driver: dbOrder.driver ? {
-        id: dbOrder.driver._id || dbOrder.driver.id,
-        firstName: dbOrder.driver.firstName,
-        nom: dbOrder.driver.nom,
-        score_fiabilite: dbOrder.driver.score_fiabilite,
-        successfulOrdersCount: dbOrder.driver.successfulOrdersCount,
-        failedOrdersCount: dbOrder.driver.failedOrdersCount,
-    } : undefined,
-});
+export const mapDbOrderToDeliveryOrder = (dbOrder: any): DeliveryOrder => {
+    // client_id can be either a raw ObjectId string OR a populated object
+    const clientIdRaw = dbOrder.client_id;
+    const clientIdStr = typeof clientIdRaw === 'object' && clientIdRaw !== null
+        ? (clientIdRaw._id || clientIdRaw.id || String(clientIdRaw))
+        : (clientIdRaw || '');
+
+    // Extract phone from populated client_id (nom is the phone field in User model)
+    const clientPhone =
+        dbOrder.deliveryOverride?.phoneNumber ||
+        (typeof clientIdRaw === 'object' && clientIdRaw !== null
+            ? (clientIdRaw.nom || clientIdRaw.phone || '')
+            : '') ||
+        dbOrder.clientPhone ||
+        '';
+
+    // merchant_id — same pattern
+    const merchantIdRaw = dbOrder.merchant_id;
+    const merchantIdStr = typeof merchantIdRaw === 'object' && merchantIdRaw !== null
+        ? (merchantIdRaw._id || merchantIdRaw.id || String(merchantIdRaw))
+        : (merchantIdRaw || '');
+
+    return {
+        id: dbOrder._id || dbOrder.id,
+        customerId: clientIdStr,
+        customerName: dbOrder.clientName || "Customer",
+        customerPhone: clientPhone,
+        storeId: merchantIdStr,
+        storeName: dbOrder.items?.[0]?.productName ? `Order from ${dbOrder.items[0].productName}...` : "Merchant Order",
+        storeNeighborhood: "Al Hoceima Center",
+        deliveryLandmark: dbOrder.address || "",
+        items: (dbOrder.items || []).map((it: any) => ({
+            itemId: it._id,
+            name: it.productName,
+            quantity: it.quantity,
+            price: it.price
+        })),
+        subtotal: dbOrder.total_amount || 0,
+        deliveryFee: 15,
+        total: (dbOrder.total_amount || 0) + 15,
+        status: dbOrder.status,
+        driverId: dbOrder.livreur_id
+            ? (typeof dbOrder.livreur_id === 'object'
+                ? (dbOrder.livreur_id._id || dbOrder.livreur_id.id || String(dbOrder.livreur_id))
+                : dbOrder.livreur_id)
+            : dbOrder.driverId,
+        createdAt: dbOrder.createdAt || new Date().toISOString(),
+        customerTrustScore: dbOrder.customerTrustScore ?? dbOrder.clientTrustScore ?? undefined,
+        cancellationReason: dbOrder.cancellationReason ?? dbOrder.commentaire_refus ?? undefined,
+        googleMapsUrl: dbOrder.googleMapsUrl ?? undefined,
+        dialerUrl: dbOrder.dialerUrl ?? undefined,
+        merchantPhone: (typeof merchantIdRaw === 'object' && merchantIdRaw !== null)
+            ? (merchantIdRaw.phone || '') : (dbOrder.merchantPhone || ''),
+        merchantAddress: (typeof merchantIdRaw === 'object' && merchantIdRaw !== null)
+            ? (merchantIdRaw.address || '') : (dbOrder.merchantAddress || ''),
+        merchantMapsUrl: dbOrder.merchantMapsUrl ?? undefined,
+        latitude: dbOrder.latitude ?? dbOrder.deliveryOverride?.latitude ?? undefined,
+        longitude: dbOrder.longitude ?? dbOrder.deliveryOverride?.longitude ?? undefined,
+        markedAsFailedByClient: dbOrder.markedAsFailedByClient ?? undefined,
+        deliveryOverride: dbOrder.deliveryOverride ?? undefined,
+        // Merchant / store details for driver pickup navigation
+        merchantPhone: (typeof merchantIdRaw === 'object' && merchantIdRaw !== null)
+            ? (merchantIdRaw.phone || dbOrder.merchantPhone || '')
+            : (dbOrder.merchantPhone || ''),
+        merchantAddress: (typeof merchantIdRaw === 'object' && merchantIdRaw !== null)
+            ? (merchantIdRaw.address || dbOrder.merchantAddress || '')
+            : (dbOrder.merchantAddress || ''),
+        merchantMapsUrl: dbOrder.merchantMapsUrl ?? undefined,
+        driver: dbOrder.driver ? {
+            id: dbOrder.driver._id || dbOrder.driver.id,
+            firstName: dbOrder.driver.firstName,
+            nom: dbOrder.driver.nom,
+            score_fiabilite: dbOrder.driver.score_fiabilite,
+            successfulOrdersCount: dbOrder.driver.successfulOrdersCount,
+            failedOrdersCount: dbOrder.driver.failedOrdersCount,
+        } : undefined,
+    };
+};
 
 export const submitNewOrderThunk = createAsyncThunk(
     "orderState/submitOrder",
@@ -467,6 +517,12 @@ const orderSlice = createSlice({
             if (!state.chat) state.chat = {};
             if (!state.chat[orderId]) state.chat[orderId] = [];
             state.chat[orderId].push(message);
+            // Increment unread count
+            if (!state.unreadChat) state.unreadChat = {};
+            state.unreadChat[orderId] = (state.unreadChat[orderId] || 0) + 1;
+        },
+        clearUnreadChat(state, action: PayloadAction<string>) {
+            if (state.unreadChat) state.unreadChat[action.payload] = 0;
         }
     },
     extraReducers: (builder) => {
@@ -539,7 +595,8 @@ export const {
     addNotification,
     markNotificationRead,
     clearNotifications,
-    addMessage
+    addMessage,
+    clearUnreadChat,
 } = orderSlice.actions;
 
 export default orderSlice.reducer;
@@ -550,3 +607,5 @@ export const selectOrderProcessingStatus = (state: RootState) => state.orderStat
 export const selectNotifications = (state: RootState) => state.orderState?.notifications || [];
 export const selectChatMessages = (orderId: string) => (state: RootState) =>
     state.orderState?.chat?.[orderId] || [];
+export const selectUnreadChat = (orderId: string) => (state: RootState) =>
+    state.orderState?.unreadChat?.[orderId] || 0;

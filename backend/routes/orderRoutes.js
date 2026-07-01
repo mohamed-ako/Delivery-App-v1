@@ -56,6 +56,18 @@ const enrichOrderWithDeepLinks = (order) => {
         obj.dialerUrl = `tel:${cleanPhone}`;
     }
 
+    // Build merchantAddress and merchantMapsUrl from merchant_id if populated
+    if (obj.merchant_id && typeof obj.merchant_id === 'object') {
+        obj.merchantName = obj.merchant_id.name || obj.merchantName || '';
+        obj.merchantAddress = obj.merchant_id.address || '';
+        obj.merchantPhone = obj.merchant_id.phone || '';
+        const mLat = obj.merchant_id.location?.coordinates?.[1];
+        const mLng = obj.merchant_id.location?.coordinates?.[0];
+        if (mLat && mLng && (mLat !== 0 || mLng !== 0)) {
+            obj.merchantMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${mLat},${mLng}&travelmode=driving`;
+        }
+    }
+
     return obj;
 };
 
@@ -176,11 +188,13 @@ router.get('/available', async (req, res) => {
             status: { $in: ['WAITING_FOR_APPROVAL', 'WAITING_FOR_DRIVER'] }
         })
         .populate('client_id', 'nom firstName lastName phone')
+        .populate('merchant_id', 'name address phone location')
         .sort({ createdAt: -1 });
 
         const enriched = orders.map(o => {
             const obj = enrichOrderWithDeepLinks(o);
             if (obj.client_id?.nom) obj.clientPhone = obj.client_id.nom;
+            if (obj.merchant_id?.phone) obj.merchantPhone = obj.merchant_id.phone;
             return obj;
         });
         return res.status(200).json(enriched);
@@ -199,12 +213,14 @@ router.get('/driver/:driverId', async (req, res) => {
             livreur_id: driverId
         })
         .populate('client_id', 'nom firstName lastName phone')
+        .populate('merchant_id', 'name address phone location')
         .sort({ createdAt: -1 });
 
         const enriched = orders.map(o => {
             const obj = enrichOrderWithDeepLinks(o);
             // Expose client phone (nom field) for WhatsApp / dialer deep-links
             if (obj.client_id?.nom) obj.clientPhone = obj.client_id.nom;
+            if (obj.merchant_id?.phone) obj.merchantPhone = obj.merchant_id.phone;
             return obj;
         });
         return res.status(200).json(enriched);
@@ -263,7 +279,7 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
             console.log(`📡 Driver ${driverId} claimed order ${order._id}, new status: ${order.status}`);
         }
 
-        // ── FCM: Notify client about driver assignment ──
+        // ── FCM: Notify client about driver assignment + merchant about driver ──
         try {
             const client = await User.findById(order.client_id).select('fcmToken').lean();
             if (client?.fcmToken) {
@@ -273,6 +289,21 @@ router.patch('/:orderId/assign-driver', async (req, res) => {
                     channelId: 'status-update',
                     data: { orderId: order._id.toString(), status: order.status },
                 });
+            }
+            // Notify merchant that driver accepted
+            const merchantUserId2 = await getMerchantUserId(order.merchant_id);
+            if (merchantUserId2) {
+                const merchantUser = await User.findById(merchantUserId2).select('fcmToken').lean();
+                if (merchantUser?.fcmToken) {
+                    await sendPushToUser(merchantUser.fcmToken, {
+                        title: 'قبل السائق الطلب 🛵',
+                        body: order.status === 'PREPARING'
+                            ? 'السائق قبل الطلب — يمكنك البدء بالتحضير'
+                            : 'السائق في انتظار قبولك للطلب',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: order.status },
+                    });
+                }
             }
         } catch (fcmErr) {
             console.error('FCM push error (assign-driver):', fcmErr.message);
@@ -508,10 +539,12 @@ router.post('/:orderId/client-cancel', async (req, res) => {
             return res.status(404).json({ error: "Order not found." });
         }
 
-        // STATE LOCKOUT: Only allow cancellation when status is strictly PENDING_REVIEW
-        if (order.status !== 'PENDING_REVIEW') {
+        // STATE LOCKOUT: Only allow cancellation when status is PENDING_REVIEW or WAITING_FOR_APPROVAL
+        // WAITING_FOR_APPROVAL = the 60s timer fired but merchant hasn't accepted yet
+        // Once merchant accepts (WAITING_FOR_DRIVER/WAITING_FOR_MERCHANT/PREPARING+), cancel is locked
+        if (!['PENDING_REVIEW', 'WAITING_FOR_APPROVAL'].includes(order.status)) {
             return res.status(400).json({
-                error: `Cannot cancel order in status: ${order.status}. Only PENDING_REVIEW orders can be cancelled by the client.`
+                error: `Cannot cancel order in status: ${order.status}. Cancellation only allowed before merchant accepts.`
             });
         }
 

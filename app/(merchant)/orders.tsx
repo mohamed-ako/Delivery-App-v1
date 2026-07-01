@@ -26,18 +26,18 @@ import { useRouter } from "expo-router";
 import { AlertCircle, ArrowLeft, CheckCircle, Clock, MapPin, MessageCircle, Search, ShoppingBag, XCircle } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  Easing,
-  SafeAreaView,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View
+    ActivityIndicator,
+    Alert,
+    Animated,
+    Easing,
+    SafeAreaView,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View
 } from "react-native";
 import { useDispatch, useSelector } from "react-redux";
 import { OrderChat } from '../../components/order-chat';
@@ -144,11 +144,21 @@ export default function MerchantOrdersScreen() {
   }, []);
 
   const storeOrders = rawOrders.filter((o: DeliveryOrder) =>
-    o.storeId === targetStoreId || o.storeName === merchantStore?.name
+    o.storeId === targetStoreId ||
+    o.storeId === String(targetStoreId) ||
+    o.storeName === merchantStore?.name
   );
 
-  // Live orders: only active statuses
-  const liveOrders = storeOrders.filter((o: DeliveryOrder) => LIVE_STATUSES.includes(o.status));
+  // Live orders: only active statuses — PENDING_REVIEW always first
+  const liveOrders = storeOrders
+    .filter((o: DeliveryOrder) => LIVE_STATUSES.includes(o.status))
+    .sort((a: DeliveryOrder, b: DeliveryOrder) => {
+      // PENDING_REVIEW always floats to the very top (newest client orders first)
+      if (a.status === 'PENDING_REVIEW' && b.status !== 'PENDING_REVIEW') return -1;
+      if (b.status === 'PENDING_REVIEW' && a.status !== 'PENDING_REVIEW') return 1;
+      // Among PENDING_REVIEW or same category: newest first
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
 
   // Past orders: delivered or cancelled
   const pastOrders = storeOrders.filter((o: DeliveryOrder) => PAST_STATUSES.includes(o.status));
@@ -448,8 +458,8 @@ export default function MerchantOrdersScreen() {
               <Text style={s.readyText}>Mark Ready</Text>
             </TouchableOpacity>
           )}
-          {/* TRI-PARTY CHAT GATEKEEPER: Merchant can chat with driver once driver accepts the order */}
-          {(order.status === "WAITING_FOR_MERCHANT" || order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
+          {/* TRI-PARTY CHAT: Merchant↔Driver from PREPARING onwards */}
+          {(order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
             <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
               <MessageCircle size={14} color="#FFF" />
               <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>
