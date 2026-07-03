@@ -350,7 +350,7 @@ router.patch('/:orderId/status', async (req, res) => {
             'WAITING_FOR_DRIVER': ['PREPARING', 'CANCELLED'],
             'WAITING_FOR_MERCHANT': ['PREPARING', 'CANCELLED'],
             'PREPARING': ['READY_FOR_PICKUP', 'CANCELLED'],
-            'READY_FOR_PICKUP': ['IN_DELIVERY', 'CANCELLED'],
+            'READY_FOR_PICKUP': ['IN_DELIVERY', 'DELIVERED', 'CANCELLED'],
             'IN_DELIVERY': ['DELIVERED', 'CANCELLED'],
             'DELIVERED': [],
             'CANCELLED': []
@@ -396,8 +396,16 @@ router.patch('/:orderId/status', async (req, res) => {
         // ── DRIVER ACCEPT (WAITING_FOR_APPROVAL → WAITING_FOR_MERCHANT) ──
         // This is handled in assign-driver endpoint
 
+        const previousStatus = order.status;
         Object.assign(order, updateData);
         await order.save();
+
+        if (previousStatus !== 'DELIVERED' && order.status === 'DELIVERED' && order.client_id) {
+            await User.updateOne(
+                { _id: order.client_id },
+                { $inc: { successfulOrdersCount: 1 } }
+            );
+        }
 
         // ── TARGETED SOCKET EMITS ────────────────────────
         const io = req.app.get('io');
@@ -414,6 +422,13 @@ router.patch('/:orderId/status', async (req, res) => {
             // Notify the client
             if (order.client_id) {
                 io.to(`client_${order.client_id}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: order.status
+                });
+            }
+            // Notify the driver
+            if (order.livreur_id) {
+                io.to(`client_${order.livreur_id.toString()}`).emit('statusUpdate', {
                     orderId: order._id.toString(),
                     status: order.status
                 });
@@ -539,12 +554,12 @@ router.post('/:orderId/client-cancel', async (req, res) => {
             return res.status(404).json({ error: "Order not found." });
         }
 
-        // STATE LOCKOUT: Only allow cancellation when status is PENDING_REVIEW or WAITING_FOR_APPROVAL
-        // WAITING_FOR_APPROVAL = the 60s timer fired but merchant hasn't accepted yet
-        // Once merchant accepts (WAITING_FOR_DRIVER/WAITING_FOR_MERCHANT/PREPARING+), cancel is locked
-        if (!['PENDING_REVIEW', 'WAITING_FOR_APPROVAL'].includes(order.status)) {
+        // STATE LOCKOUT: Under strict state machine spec:
+        // PENDING_REVIEW is force-locked for 60s (no client cancellation).
+        // Client can ONLY cancel during WAITING_FOR_APPROVAL (before any acceptance).
+        if (order.status !== 'WAITING_FOR_APPROVAL') {
             return res.status(400).json({
-                error: `Cannot cancel order in status: ${order.status}. Cancellation only allowed before merchant accepts.`
+                error: `Cannot cancel order in status: ${order.status}. Cancellation is locked during review and after acceptance.`
             });
         }
 

@@ -319,6 +319,23 @@ export const cancelOrderThunk = createAsyncThunk(
     }
 );
 
+export const approveLiquidationThunk = createAsyncThunk(
+    "orderState/approveLiquidation",
+    async ({ orderId, discountPercentage }: { orderId: string; discountPercentage: number }, { rejectWithValue }) => {
+        try {
+            const response = await fetch(`${API_URL}/orders/${orderId}/approve-liquidation`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ discountPercentage })
+            });
+            if (!response.ok) throw new Error("Failed to approve liquidation.");
+            return await response.json();
+        } catch (err: any) {
+            return rejectWithValue(err.message);
+        }
+    }
+);
+
 // 🚫 CLIENT CANCELLATION OVERRIDE THUNK
 // Uses the dedicated /client-cancel endpoint which:
 // 1. Only allows cancellation when status is PENDING_REVIEW (STATE LOCKOUT)
@@ -512,14 +529,24 @@ const orderSlice = createSlice({
         },
         // 💬 Chat message surgical update
         // Dispatched by WebSocket 'newMessage' listener
-        addMessage(state, action: PayloadAction<{ orderId: string; message: any }>) {
-            const { orderId, message } = action.payload;
+        addMessage(state, action: PayloadAction<{ orderId: string; message: any; currentUserId?: string }>) {
+            const { orderId, message, currentUserId } = action.payload;
             if (!state.chat) state.chat = {};
             if (!state.chat[orderId]) state.chat[orderId] = [];
-            state.chat[orderId].push(message);
-            // Increment unread count
-            if (!state.unreadChat) state.unreadChat = {};
-            state.unreadChat[orderId] = (state.unreadChat[orderId] || 0) + 1;
+            
+            // Deduplicate to prevent double-pushing
+            const exists = state.chat[orderId].some((m: any) =>
+                (message._clientId && m._clientId === message._clientId) ||
+                (m.timestamp === message.timestamp && m.sender === message.sender)
+            );
+            if (!exists) {
+                state.chat[orderId].push(message);
+                // Increment unread count ONLY if the message is from someone else
+                if (message.sender !== currentUserId) {
+                    if (!state.unreadChat) state.unreadChat = {};
+                    state.unreadChat[orderId] = (state.unreadChat[orderId] || 0) + 1;
+                }
+            }
         },
         clearUnreadChat(state, action: PayloadAction<string>) {
             if (state.unreadChat) state.unreadChat[action.payload] = 0;
@@ -577,6 +604,12 @@ const orderSlice = createSlice({
                 const incomingIds = new Set(action.payload.map(o => o.id));
                 state.orders = state.orders.filter(o => !incomingIds.has(o.id));
                 state.orders = [...state.orders, ...action.payload];
+            })
+            .addCase(approveLiquidationThunk.fulfilled, (state, action) => {
+                const updated = action.payload?.order ? mapDbOrderToDeliveryOrder(action.payload.order) : null;
+                if (updated) {
+                    state.orders = state.orders.map(o => o.id === updated.id ? updated : o);
+                }
             });
     }
 });

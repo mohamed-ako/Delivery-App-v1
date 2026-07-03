@@ -1,3 +1,4 @@
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { BellRing, Bike, CheckCircle, DollarSign, Landmark, MapPin, MessageCircle, Phone, Search, ToggleLeft, ToggleRight, UserX } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import { Alert, Animated, Easing, Linking, Platform, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from "react-native";
@@ -5,8 +6,8 @@ import { useDispatch, useSelector } from "react-redux";
 import { OrderChat } from "../../components/order-chat";
 import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from "../../hooks/use-websocket";
-import { addNotification, assignDriverToOrder, assignDriverToOrderThunk, fetchDriverAvailableOrdersThunk, fetchDriverClaimedOrdersThunk, selectAllOrders, updateOrderStatus, updateOrderStatusThunk } from "../../src/store/orderSlice";
-import { OrderDbStatus, selectCurrentUser, selectDriverOnlineStatus, selectDriverTrustScore, toggleDriverOnline } from "../../src/store/store";
+import { addNotification, assignDriverToOrder, assignDriverToOrderThunk, clearUnreadChat, fetchDriverAvailableOrdersThunk, fetchDriverClaimedOrdersThunk, selectAllOrders, updateOrderStatus, updateOrderStatusThunk } from "../../src/store/orderSlice";
+import { OrderDbStatus, RootState, selectCurrentUser, selectDriverOnlineStatus, selectDriverTrustScore, toggleDriverOnline } from "../../src/store/store";
 
 const SERVER_URL = "https://sip-splinter-velcro.ngrok-free.dev";
 
@@ -40,12 +41,23 @@ const PAST_STATUSES = ["DELIVERED", "CANCELLED"];
 
 export default function DriverOpportunitiesScreen() {
   const dispatch = useDispatch();
+  const router = useRouter();
+  const { openChatOrderId, room: openChatRoom } = useLocalSearchParams<{ openChatOrderId?: string; room?: string }>();
   const currentUser = useSelector(selectCurrentUser);
   const isOnline = useSelector(selectDriverOnlineStatus);
   const driverTrustScore = useSelector(selectDriverTrustScore);
   const allOrders = useSelector(selectAllOrders);
+  // Read all unread chat counts at component level (hooks must be at top level)
+  const unreadChatAll = useSelector((state: RootState) => state.orderState?.unreadChat || {});
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
   const [chatRoom, setChatRoom] = useState<string>("");
+
+  useEffect(() => {
+    if (openChatOrderId) {
+      setChatOrderId(openChatOrderId);
+      if (openChatRoom) setChatRoom(openChatRoom);
+    }
+  }, [openChatOrderId, openChatRoom]);
   const [activeSection, setActiveSection] = useState<"live" | "history">("live");
   const [historyFilter, setHistoryFilter] = useState<"all" | "delivered" | "cancelled">("all");
   const [dateRange, setDateRange] = useState<"all" | "today" | "week" | "month">("all");
@@ -113,13 +125,6 @@ export default function DriverOpportunitiesScreen() {
       await dispatch(updateOrderStatusThunk({ orderId, status: OrderDbStatus.DELIVERED }) as any);
       dispatch(updateOrderStatus({ orderId, status: OrderDbStatus.DELIVERED }));
       dispatch(addNotification({ type: "success", title: "Delivered ✅", message: "+15 DH added." }));
-      const order = allOrders.find((o: any) => o.id === orderId);
-      if (order?.customerId) {
-        fetch(`${SERVER_URL}/api/users/${order.customerId}/profile`, {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ incrementSuccessfulOrders: true }),
-        }).catch(() => {});
-      }
     } catch { Alert.alert("Error", "Could not complete delivery."); }
   };
 
@@ -159,12 +164,12 @@ export default function DriverOpportunitiesScreen() {
       OrderDbStatus.READY_FOR_PICKUP, OrderDbStatus.IN_DELIVERY
     ].includes(order.status as OrderDbStatus);
     const canChatClient = canChatStore;
-    // Unread message counts for red badge
-    const unreadState = (useSelector as any)((s: RootState) => s.orderState?.unreadChat?.[order.id] || 0);
-    const unreadClient = canChatClient ? unreadState : 0;
-    const unreadStore  = canChatStore  ? unreadState : 0;
+    // Unread count from component-level selector
+    const unreadCount = unreadChatAll[order.id] || 0;
+    const unreadClient = canChatClient ? unreadCount : 0;
+    const unreadStore  = canChatStore  ? unreadCount : 0;
     const showLinks = LIVE_STATUSES.includes(order.status);
-    const clientPhone = order.clientPhone ? String(order.clientPhone).replace(/[\s\-\+]/g, "") : "";
+    const clientPhone = (order.customerPhone || order.clientPhone) ? String(order.customerPhone || order.clientPhone).replace(/[\s\-\+]/g, "") : "";
     const storePhone  = order.merchantPhone ? String(order.merchantPhone).replace(/[\s\-]/g, "") : "";
     const clientLat = order.deliveryOverride?.latitude  || order.location?.coordinates?.[1];
     const clientLng = order.deliveryOverride?.longitude || order.location?.coordinates?.[0];
@@ -223,20 +228,15 @@ export default function DriverOpportunitiesScreen() {
 
         {showActions && (
           <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-            {order.status === OrderDbStatus.READY_FOR_PICKUP && (
-              <TouchableOpacity style={s.pickupBtn} onPress={() => handleMarkPickedUp(order.id)}>
-                <CheckCircle size={14} color="#FFF" /><Text style={s.btnTxt}>Mark Picked Up</Text>
-              </TouchableOpacity>
-            )}
-            {order.status === OrderDbStatus.IN_DELIVERY && (
+            {(order.status === OrderDbStatus.READY_FOR_PICKUP || order.status === OrderDbStatus.IN_DELIVERY) && (
               <>
                 {/* DELIVERED — success path */}
                 <TouchableOpacity style={s.deliverBtn} onPress={() => handleMarkDelivered(order.id)}>
-                  <CheckCircle size={14} color="#FFF" /><Text style={s.btnTxt}>Delivered ✅</Text>
+                  <CheckCircle size={14} color="#FFF" /><Text style={s.btnTxt}>DELIVERED</Text>
                 </TouchableOpacity>
                 {/* CANCELLED — failure path (triggers Super Deal + client penalty) */}
                 <TouchableOpacity style={s.failedBtn} onPress={() => handleFailedByClient(order.id)}>
-                  <UserX size={14} color="#FFF" /><Text style={s.btnTxt}>Failed by Client ❌</Text>
+                  <UserX size={14} color="#FFF" /><Text style={s.btnTxt}>CANCELLED</Text>
                 </TouchableOpacity>
               </>
             )}
@@ -413,6 +413,7 @@ const s = StyleSheet.create({
   deliverBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.emerald, flex: 1, justifyContent: "center" },
   chatBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.text, flex: 1, justifyContent: "center" },
   chatBtnStore: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.purple, flex: 1, justifyContent: "center" },
+  chatBtnUnread: { backgroundColor: C.red },
   failedBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.red, flex: 1, justifyContent: "center" },
   btnTxt: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
 });

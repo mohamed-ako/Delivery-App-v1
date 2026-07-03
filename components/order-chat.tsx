@@ -112,9 +112,11 @@ export function OrderChat({
           }
         }
 
-        // Standard dedup by sender + timestamp
+        // Standard dedup by sender + timestamp, or unique client ID
         const exists = prev.some(
-          m => m.timestamp === data.message.timestamp && m.sender === data.message.sender,
+          m =>
+            (m._clientId && m._clientId === data.message._clientId) ||
+            (m.timestamp === data.message.timestamp && m.sender === data.message.sender),
         );
         if (exists) return prev;
         return [...prev, data.message];
@@ -360,7 +362,8 @@ export function OrderChat({
 
         <KeyboardAvoidingView
           style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
         >
           {/* Messages */}
           {isLoading ? (

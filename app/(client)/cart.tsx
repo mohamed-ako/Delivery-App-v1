@@ -144,19 +144,25 @@ export default function CartScreen() {
 
   const handlePlaceOrder = async () => {
     if (cartItems.length === 0) return;
-    if (!addressText.trim() || addressText === "") {
-      setShowAddressSheet(true);
+    
+    const hasAddress = addressText && addressText.trim() !== "";
+    const hasGps = latitude !== undefined && longitude !== undefined && latitude !== 0 && longitude !== 0;
+
+    if (!hasAddress && !hasGps) {
+      Alert.alert("Missing Delivery Info", "Please enter a delivery address or pin your GPS coordinates.");
       return;
     }
+    
     setIsSubmitting(true);
+    const resolvedAddress = hasAddress ? addressText : `GPS Location Pinned (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
 
     const payload = {
       clientId: currentUser?.id || "CLIENT_ID",
       merchantId,
       items: cartItems.map(i => ({ productName: i.name, quantity: i.quantity, price: i.finalPricePerUnit, selectedOptions: i.selectedOptions || [] })),
       totalAmount,
-      address: addressText,
-      deliveryOverride: { phoneNumber: currentUser?.nom || "+212625051615", addressText, latitude, longitude }
+      address: resolvedAddress,
+      deliveryOverride: { phoneNumber: currentUser?.nom || "+212625051615", addressText: resolvedAddress, latitude, longitude }
     };
 
     try {

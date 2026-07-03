@@ -228,6 +228,7 @@ io.on('connection', async (socket) => {
                 senderRole: senderRole || 'CLIENT',
                 recipientId: recipientId || 'unknown',
                 senderName: senderName || sender,
+                _clientId: data.message?._clientId || data._clientId || null,
             };
 
             // Also keep in-memory for backward compatibility
@@ -327,6 +328,234 @@ const cleanAndExtractPhone = (phone) => {
         clean = clean.substring(1);
     }
     return clean;
+};
+
+const getMerchantUserId = async (merchantId) => {
+    if (!merchantId) return null;
+    const merchant = await Merchant.findById(merchantId).select('user_id').lean();
+    return merchant?.user_id?.toString() || null;
+};
+
+const buildLiquidationDeals = (order, merchant, discountPct) => {
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    return (order.items || []).map((item) => {
+        const originalPrice = Number(item.price || 0);
+        return {
+            originalOrderId: order._id,
+            merchantId: merchant._id,
+            merchantName: merchant.name,
+            merchantImage: merchant.image || null,
+            merchantNeighborhood: merchant.neighborhood || '',
+            productName: item.productName || 'Deal Item',
+            originalPrice,
+            discountPercentage: discountPct,
+            dealPrice: Math.max(0, Math.round(originalPrice * (1 - discountPct / 100))),
+            quantity: item.quantity || 1,
+            quantityClaimed: 0,
+            excludedClientIds: order.client_id ? [order.client_id] : [],
+            failedClientId: order.client_id || null,
+            isActive: true,
+            expiresAt,
+        };
+    });
+};
+
+const emitLiquidationRequired = async (io, order) => {
+    if (!io || !order) return;
+
+    const payload = {
+        orderId: order._id.toString(),
+        status: order.status,
+        pendingLiquidation: true,
+        alertType: 'LIQUIDATION_REQUIRED',
+        order: order.toObject ? order.toObject() : order,
+    };
+
+    const merchantUserId = await getMerchantUserId(order.merchant_id);
+    if (merchantUserId) {
+        io.to(`merchant_${merchantUserId}`).emit('liquidationRequired', payload);
+        io.to(`merchant_${merchantUserId}`).emit('statusUpdate', payload);
+    }
+
+    if (order.client_id) {
+        io.to(`client_${order.client_id.toString()}`).emit('statusUpdate', {
+            orderId: order._id.toString(),
+            status: order.status,
+        });
+    }
+
+    if (order.livreur_id) {
+        io.to(`client_${order.livreur_id.toString()}`).emit('statusUpdate', {
+            orderId: order._id.toString(),
+            status: order.status,
+        });
+    }
+
+    io.emit('orderLiquidationPending', payload);
+};
+
+const isTransactionUnsupportedError = (err) => {
+    const message = err?.message || '';
+    return message.includes('Transaction numbers are only allowed')
+        || message.includes('replica set')
+        || message.includes('Transaction API error');
+};
+
+const notifyFailedByClient = async (req, order) => {
+    const io = req.app.get('io');
+    await emitLiquidationRequired(io, order);
+
+    try {
+        const merchantUserId = await getMerchantUserId(order.merchant_id);
+        const merchantUser = merchantUserId
+            ? await User.findById(merchantUserId).select('fcmToken').lean()
+            : null;
+
+        if (merchantUser?.fcmToken) {
+            await sendPushToUser(merchantUser.fcmToken, {
+                title: 'Liquidation approval needed',
+                body: `Order #${order._id.toString().slice(-6)} failed. Open the re-approval modal to set a discount.`,
+                channelId: 'status-update',
+                data: {
+                    orderId: order._id.toString(),
+                    status: 'CANCELLED',
+                    pendingLiquidation: 'true',
+                    screen: 'liquidation-approval',
+                },
+            });
+        }
+
+        const clientUser = order.client_id
+            ? await User.findById(order.client_id).select('fcmToken').lean()
+            : null;
+        if (clientUser?.fcmToken) {
+            await sendPushToUser(clientUser.fcmToken, {
+                title: 'Order cancelled',
+                body: 'The delivery was cancelled because the driver could not reach you.',
+                channelId: 'status-update',
+                data: { orderId: order._id.toString(), status: 'CANCELLED' },
+            });
+        }
+    } catch (fcmErr) {
+        console.error('FCM push error (failed-by-client):', fcmErr.message);
+    }
+};
+
+const approveLiquidationResponsePayload = async (req, order, createdDeals, discountPct) => {
+    const io = req.app.get('io');
+    const payload = {
+        orderId: order._id.toString(),
+        status: order.status,
+        pendingLiquidation: false,
+        liquidationApproved: true,
+        liquidationPercentage: discountPct,
+        deals: createdDeals.map((deal) => deal.toObject ? deal.toObject() : deal),
+    };
+
+    if (io) {
+        const merchantUserId = await getMerchantUserId(order.merchant_id);
+        if (merchantUserId) io.to(`merchant_${merchantUserId}`).emit('statusUpdate', payload);
+        if (order.client_id) io.to(`client_${order.client_id.toString()}`).emit('statusUpdate', payload);
+        if (order.livreur_id) io.to(`client_${order.livreur_id.toString()}`).emit('statusUpdate', payload);
+        io.emit('liquidationApproved', payload);
+        io.emit('dealsUpdated', { deals: payload.deals });
+    }
+
+    return payload;
+};
+
+const handleFailedByClientWithoutTransaction = async (req, res) => {
+    const { orderId } = req.params;
+    const order = await Order.findById(orderId);
+    if (!order) return res.status(404).json({ error: "Order not found." });
+
+    if (!['READY_FOR_PICKUP', 'IN_DELIVERY'].includes(order.status)) {
+        return res.status(400).json({ error: "Order must be in active delivery state." });
+    }
+
+    if (order.client_id) {
+        const userUpdate = await User.updateOne(
+            { _id: order.client_id },
+            [
+                {
+                    $set: {
+                        failedOrdersCount: { $add: [{ $ifNull: ['$failedOrdersCount', 0] }, 1] },
+                        score_fiabilite: {
+                            $max: [0, { $subtract: [{ $ifNull: ['$score_fiabilite', 100] }, 25] }]
+                        }
+                    }
+                }
+            ]
+        );
+
+        if (userUpdate.matchedCount !== 1) {
+            return res.status(500).json({ error: "Client user document not found for penalty update." });
+        }
+    }
+
+    order.status = 'CANCELLED';
+    order.markedAsFailedByClient = true;
+    order.pendingLiquidation = true;
+    order.liquidationApproved = false;
+    order.liquidationPercentage = 0;
+    order.cancellationReason = 'Client unreachable / failed delivery';
+    order.commentaire_refus = 'Client unreachable / failed delivery';
+    order.date_refus = new Date();
+    order.cancelledAt = new Date();
+    await order.save();
+
+    await notifyFailedByClient(req, order);
+
+    return res.json({
+        success: true,
+        message: "Order cancelled and marked as pending liquidation approval.",
+        order,
+        liquidationCreated: false,
+        dealsCreated: 0,
+    });
+};
+
+const handleApproveLiquidationWithoutTransaction = async (req, res) => {
+    const { orderId } = req.params;
+    const discountPct = Number(req.body.discountPercentage);
+
+    if (!Number.isFinite(discountPct) || discountPct < 1 || discountPct > 99) {
+        return res.status(400).json({ error: "discountPercentage must be a number between 1 and 99." });
+    }
+
+    const order = await Order.findById(orderId);
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    if (!order.pendingLiquidation) {
+        return res.status(400).json({ error: "Order is not pending liquidation." });
+    }
+
+    const merchant = await Merchant.findById(order.merchant_id);
+    if (!merchant) return res.status(404).json({ error: "Merchant not found." });
+
+    const dealDocs = buildLiquidationDeals(order, merchant, discountPct);
+    if (dealDocs.length === 0) {
+        return res.status(400).json({ error: "Cannot approve liquidation for an order with no items." });
+    }
+
+    const createdDeals = await Deal.insertMany(dealDocs, { ordered: true });
+    try {
+        order.pendingLiquidation = false;
+        order.liquidationApproved = true;
+        order.liquidationPercentage = discountPct;
+        await order.save();
+    } catch (err) {
+        await Deal.deleteMany({ _id: { $in: createdDeals.map((deal) => deal._id) } }).catch(() => {});
+        throw err;
+    }
+
+    const payload = await approveLiquidationResponsePayload(req, order, createdDeals, discountPct);
+    return res.json({
+        success: true,
+        message: "Deals cloned successfully under Super Deal system.",
+        order,
+        dealsCreated: createdDeals.length,
+        deals: payload.deals,
+    });
 };
 
 
@@ -522,7 +751,128 @@ app.post('/api/merchants/:storeId/relist-deal', async (req, res) => {
 // Pipeline: Cancel order → Increment failedOrdersCount → Decrement score_fiabilite
 //           → Clone items into SuperDeals collection (2h TTL) → Exclude original client
 // ==========================================
+// Authoritative failed-delivery flow.
+// This route intentionally does not create Deal documents; merchant approval does that.
 app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
+    let session = null;
+
+    try {
+        const { orderId } = req.params;
+        session = await mongoose.startSession();
+        session.startTransaction();
+
+        const order = await Order.findById(orderId).session(session);
+        if (!order) {
+            await session.abortTransaction();
+            session.endSession();
+            session = null;
+            return res.status(404).json({ error: "Order not found." });
+        }
+
+        if (!['READY_FOR_PICKUP', 'IN_DELIVERY'].includes(order.status)) {
+            await session.abortTransaction();
+            session.endSession();
+            session = null;
+            return res.status(400).json({ error: "Order must be in active delivery state." });
+        }
+
+        if (order.client_id) {
+            const userUpdate = await User.updateOne(
+                { _id: order.client_id },
+                [
+                    {
+                        $set: {
+                            failedOrdersCount: { $add: [{ $ifNull: ['$failedOrdersCount', 0] }, 1] },
+                            score_fiabilite: {
+                                $max: [0, { $subtract: [{ $ifNull: ['$score_fiabilite', 100] }, 25] }]
+                            }
+                        }
+                    }
+                ],
+                { session }
+            );
+
+            if (userUpdate.matchedCount !== 1) {
+                throw new Error('Client user document not found for penalty update.');
+            }
+        }
+
+        order.status = 'CANCELLED';
+        order.markedAsFailedByClient = true;
+        order.pendingLiquidation = true;
+        order.liquidationApproved = false;
+        order.liquidationPercentage = 0;
+        order.cancellationReason = 'Client unreachable / failed delivery';
+        order.commentaire_refus = 'Client unreachable / failed delivery';
+        order.date_refus = new Date();
+        order.cancelledAt = new Date();
+        await order.save({ session });
+
+        await session.commitTransaction();
+        session.endSession();
+        session = null;
+
+        const io = req.app.get('io');
+        await emitLiquidationRequired(io, order);
+
+        try {
+            const merchantUserId = await getMerchantUserId(order.merchant_id);
+            const merchantUser = merchantUserId
+                ? await User.findById(merchantUserId).select('fcmToken').lean()
+                : null;
+
+            if (merchantUser?.fcmToken) {
+                await sendPushToUser(merchantUser.fcmToken, {
+                    title: 'Liquidation approval needed',
+                    body: `Order #${order._id.toString().slice(-6)} failed. Open the re-approval modal to set a discount.`,
+                    channelId: 'status-update',
+                    data: {
+                        orderId: order._id.toString(),
+                        status: 'CANCELLED',
+                        pendingLiquidation: 'true',
+                        screen: 'liquidation-approval',
+                    },
+                });
+            }
+
+            const clientUser = order.client_id
+                ? await User.findById(order.client_id).select('fcmToken').lean()
+                : null;
+            if (clientUser?.fcmToken) {
+                await sendPushToUser(clientUser.fcmToken, {
+                    title: 'Order cancelled',
+                    body: 'The delivery was cancelled because the driver could not reach you.',
+                    channelId: 'status-update',
+                    data: { orderId: order._id.toString(), status: 'CANCELLED' },
+                });
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (failed-by-client):', fcmErr.message);
+        }
+
+        return res.json({
+            success: true,
+            message: "Order cancelled and marked as pending liquidation approval.",
+            order,
+            liquidationCreated: false,
+            dealsCreated: 0,
+        });
+    } catch (err) {
+        if (session) {
+            await session.abortTransaction().catch(() => {});
+            session.endSession();
+        }
+        if (isTransactionUnsupportedError(err)) {
+            return handleFailedByClientWithoutTransaction(req, res);
+        }
+        console.error("Failed by client processing error:", err.message);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/orders/:orderId/failed-by-client-legacy-disabled', async (req, res) => {
+    return res.status(410).json({ error: "Legacy failed-by-client route is disabled." });
+
     try {
         const { orderId } = req.params;
         const order = await Order.findById(orderId);
@@ -533,9 +883,10 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
             return res.status(400).json({ error: "Order must be in active delivery state." });
         }
 
-        // 1. Mark order as failed by client with full cancellation metadata
+        // 1. Mark order as failed by client with full cancellation metadata and pending liquidation
         order.status = 'CANCELLED';
         order.markedAsFailedByClient = true;
+        order.pendingLiquidation = true;
         order.cancellationReason = 'Client unreachable / failed delivery';
         order.commentaire_refus = 'Client unreachable / failed delivery';
         order.date_refus = new Date();
@@ -551,14 +902,191 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
             }
         }
 
-        // 3. SUPERDEALS COLLECTION: Clone complete failed items array into Deal documents
-        // Uses 2-hour TTL expiration (native MongoDB index)
+        // ── TARGETED SOCKET EMITS ────────────────────────
+        const io = req.app.get('io');
+        if (io) {
+            if (order.client_id) {
+                io.to(`client_${order.client_id.toString()}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: 'CANCELLED'
+                });
+            }
+            if (order.livreur_id) {
+                io.to(`client_${order.livreur_id.toString()}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: 'CANCELLED'
+                });
+            }
+            if (order.merchant_id) {
+                const merchantDocObj = await Merchant.findById(order.merchant_id).lean();
+                if (merchantDocObj && merchantDocObj.user_id) {
+                    io.to(`merchant_${merchantDocObj.user_id.toString()}`).emit('statusUpdate', {
+                        orderId: order._id.toString(),
+                        status: 'CANCELLED'
+                    });
+                }
+            }
+        }
+
+        // ── FCM: Notify merchant and client about failed delivery ──
+        try {
+            const merchantDocObj = await Merchant.findById(order.merchant_id).lean();
+            if (merchantDocObj?.user_id) {
+                const merchantUser = await User.findById(merchantDocObj.user_id).select('fcmToken').lean();
+                if (merchantUser?.fcmToken) {
+                    await sendPushToUser(merchantUser.fcmToken, {
+                        title: 'فشل التوصيل 🚩',
+                        body: `الطلب #${order._id.toString().slice(-6)} — العميل لم يُرد، تم الإلغاء`,
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString() },
+                    });
+                }
+            }
+            if (order.client_id) {
+                const clientUser = await User.findById(order.client_id).select('fcmToken').lean();
+                if (clientUser?.fcmToken) {
+                    await sendPushToUser(clientUser.fcmToken, {
+                        title: 'تم إلغاء الطلب ❌',
+                        body: 'تم إلغاء طلبك بسبب عدم القدرة على الوصول إليك',
+                        channelId: 'status-update',
+                        data: { orderId: order._id.toString(), status: 'CANCELLED' }
+                    });
+                }
+            }
+        } catch (fcmErr) {
+            console.error('FCM push error (failed-by-client):', fcmErr.message);
+        }
+
+        return res.json({
+            success: true,
+            message: "Order cancelled and marked as failed by client.",
+            order,
+            liquidationCreated: false,
+            dealsCreated: 0
+        });
+    } catch (err) {
+        console.error("❌ Failed by client processing error:", err.message);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// ⚡ SUPER DEAL APPROVAL FLOW (MERCHANT)
+// ==========================================
+// Authoritative merchant approval flow.
+// Creates public Deal documents first and only clears pendingLiquidation in the same transaction.
+app.post('/api/orders/:orderId/approve-liquidation', async (req, res) => {
+    let session = null;
+
+    try {
+        const { orderId } = req.params;
+        const discountPct = Number(req.body.discountPercentage);
+
+        if (!Number.isFinite(discountPct) || discountPct < 1 || discountPct > 99) {
+            return res.status(400).json({ error: "discountPercentage must be a number between 1 and 99." });
+        }
+
+        session = await mongoose.startSession();
+        session.startTransaction();
+
+        const order = await Order.findById(orderId).session(session);
+        if (!order) {
+            await session.abortTransaction();
+            session.endSession();
+            session = null;
+            return res.status(404).json({ error: "Order not found." });
+        }
+
+        if (!order.pendingLiquidation) {
+            await session.abortTransaction();
+            session.endSession();
+            session = null;
+            return res.status(400).json({ error: "Order is not pending liquidation." });
+        }
+
+        const merchant = await Merchant.findById(order.merchant_id).session(session);
+        if (!merchant) {
+            await session.abortTransaction();
+            session.endSession();
+            session = null;
+            return res.status(404).json({ error: "Merchant not found." });
+        }
+
+        const dealDocs = buildLiquidationDeals(order, merchant, discountPct);
+        if (dealDocs.length === 0) {
+            throw new Error('Cannot approve liquidation for an order with no items.');
+        }
+
+        const createdDeals = await Deal.insertMany(dealDocs, { session, ordered: true });
+
+        order.pendingLiquidation = false;
+        order.liquidationApproved = true;
+        order.liquidationPercentage = discountPct;
+        await order.save({ session });
+
+        await session.commitTransaction();
+        session.endSession();
+        session = null;
+
+        const io = req.app.get('io');
+        const payload = {
+            orderId: order._id.toString(),
+            status: order.status,
+            pendingLiquidation: false,
+            liquidationApproved: true,
+            liquidationPercentage: discountPct,
+            deals: createdDeals.map((deal) => deal.toObject ? deal.toObject() : deal),
+        };
+
+        if (io) {
+            const merchantUserId = await getMerchantUserId(order.merchant_id);
+            if (merchantUserId) io.to(`merchant_${merchantUserId}`).emit('statusUpdate', payload);
+            if (order.client_id) io.to(`client_${order.client_id.toString()}`).emit('statusUpdate', payload);
+            if (order.livreur_id) io.to(`client_${order.livreur_id.toString()}`).emit('statusUpdate', payload);
+            io.emit('liquidationApproved', payload);
+            io.emit('dealsUpdated', { deals: payload.deals });
+        }
+
+        return res.json({
+            success: true,
+            message: "Deals cloned successfully under Super Deal system.",
+            order,
+            dealsCreated: createdDeals.length,
+            deals: payload.deals,
+        });
+    } catch (err) {
+        if (session) {
+            await session.abortTransaction().catch(() => {});
+            session.endSession();
+        }
+        if (isTransactionUnsupportedError(err)) {
+            return handleApproveLiquidationWithoutTransaction(req, res);
+        }
+        console.error("Liquidation approval error:", err.message);
+        return res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/orders/:orderId/approve-liquidation-legacy-disabled', async (req, res) => {
+    return res.status(410).json({ error: "Legacy approve-liquidation route is disabled." });
+
+    try {
+        const { orderId } = req.params;
+        const { discountPercentage } = req.body;
+
+        const discountPct = Number(discountPercentage) || 60;
+        const order = await Order.findById(orderId);
+        if (!order) return res.status(404).json({ error: "Order not found." });
+
+        if (!order.pendingLiquidation) {
+            return res.status(400).json({ error: "Order is not pending liquidation." });
+        }
+
         const merchant = await Merchant.findById(order.merchant_id);
+        if (!merchant) return res.status(404).json({ error: "Merchant not found." });
+
         let dealsCreated = 0;
-
-        if (merchant && merchant.allowDealLiquidation && order.items?.length > 0) {
-            const discountPct = merchant.dealDiscountPercentage || 60;
-
+        if (order.items?.length > 0) {
             // Clone every item from the failed order into a dedicated Deal document
             for (const item of order.items) {
                 const originalPrice = item.price || 0;
@@ -576,13 +1104,10 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
                     dealPrice,
                     quantity: item.quantity || 1,
                     quantityClaimed: 0,
-                    // Exclude the original client who caused the failure
                     excludedClientIds: order.client_id ? [order.client_id] : [],
-                    // Store the offending client ID explicitly for omission logic
                     failedClientId: order.client_id || null,
                     isActive: true,
-                    // 2-hour TTL expiration
-                    expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+                    expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000), // 2-hour TTL
                 });
 
                 await deal.save();
@@ -590,34 +1115,38 @@ app.post('/api/orders/:orderId/failed-by-client', async (req, res) => {
             }
         }
 
+        order.pendingLiquidation = false;
+        order.liquidationApproved = true;
+        order.liquidationPercentage = discountPct;
+        await order.save();
+
+        // Socket broadcast update
+        const io = req.app.get('io');
+        if (io) {
+            // Notify merchant and client
+            if (order.client_id) {
+                io.to(`client_${order.client_id.toString()}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: order.status
+                });
+            }
+            const merchantDoc = await Merchant.findById(order.merchant_id).lean();
+            if (merchantDoc && merchantDoc.user_id) {
+                io.to(`merchant_${merchantDoc.user_id.toString()}`).emit('statusUpdate', {
+                    orderId: order._id.toString(),
+                    status: order.status
+                });
+            }
+        }
+
         return res.json({
             success: true,
-            message: "Order cancelled and marked as failed by client.",
+            message: "Deals cloned successfully under Super Deal system.",
             order,
-            liquidationCreated: dealsCreated > 0,
             dealsCreated
         });
-
-        // ── FCM: Notify merchant about failed delivery ──
-        try {
-            const Merchant = require('./models/Merchant');
-            const merchantDoc = await Merchant.findById(order.merchant_id).lean();
-            if (merchantDoc?.user_id) {
-                const merchantUser = await User.findById(merchantDoc.user_id).select('fcmToken').lean();
-                if (merchantUser?.fcmToken) {
-                    await sendPushToUser(merchantUser.fcmToken, {
-                        title: 'فشل التوصيل 🚩',
-                        body: `الطلب #${order._id.toString().slice(-6)} — العميل لم يُرد، تم الإلغاء`,
-                        channelId: 'status-update',
-                        data: { orderId: order._id.toString() },
-                    });
-                }
-            }
-        } catch (fcmErr) {
-            console.error('FCM push error (failed-by-client):', fcmErr.message);
-        }
     } catch (err) {
-        console.error("❌ Failed by client processing error:", err.message);
+        console.error("❌ Liquidation approval error:", err.message);
         return res.status(500).json({ error: err.message });
     }
 });

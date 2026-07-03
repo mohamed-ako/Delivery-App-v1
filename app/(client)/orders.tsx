@@ -10,7 +10,7 @@
  * - Client Trust Profile showing score_fiabilite, successfulOrdersCount, failedOrdersCount
  * - GPS telemetry alert banner if location coordinates are missing
  */
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { AlertCircle, ArrowLeft, Clock, MapPin, MessageCircle, Search, ShoppingBag, User, XCircle } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -31,7 +31,7 @@ import { useDispatch, useSelector } from "react-redux";
 import { OrderChat } from "../../components/order-chat";
 import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from "../../hooks/use-websocket";
-import { clientCancelOrderThunk, fetchUserOrdersThunk, selectAllOrders, updateOrderStatus } from "../../src/store/orderSlice";
+import { clearUnreadChat, clientCancelOrderThunk, fetchUserOrdersThunk, selectAllOrders, updateOrderStatus } from "../../src/store/orderSlice";
 import { DeliveryOrder, OrderDbStatus, RootState } from "../../src/store/store";
 
 function FadeSlide({ children, visible }: { children: React.ReactNode; visible: boolean }) {
@@ -82,8 +82,16 @@ export default function ClientOrdersScreen() {
   const router = useRouter();
   const orders = useSelector(selectAllOrders);
   const currentUser = useSelector((state: RootState) => state.auth.user);
+  const unreadChatAll = useSelector((state: RootState) => state.orderState?.unreadChat || {});
   const [currentTime, setCurrentTime] = useState(Date.now());
+  const { openChatOrderId } = useLocalSearchParams<{ openChatOrderId?: string }>();
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (openChatOrderId) {
+      setChatOrderId(openChatOrderId);
+    }
+  }, [openChatOrderId]);
   const [activeSection, setActiveSection] = useState<"active" | "history">("active");
   const [historyFilter, setHistoryFilter] = useState<"all" | "delivered" | "cancelled">("all");
   const [driverModalVisible, setDriverModalVisible] = useState(false);
@@ -219,8 +227,8 @@ export default function ClientOrdersScreen() {
 
       {/* ── DRIVER METADATA ────────────────────────────── */}
       {/* Clickable driver handler that opens a modal popup with driver summary */}
-      {(order.status === "IN_DELIVERY" || order.status === "DELIVERED") && order.driver && (
-        <TouchableOpacity style={s.driverInfoRow} onPress={() => openDriverModal(order.driver)}>
+      {(order.status === "IN_DELIVERY" || order.status === "DELIVERED" || order.status === "READY_FOR_PICKUP") && order.driver && (
+        <TouchableOpacity style={s.driverInfoRow} onPress={() => openDriverModal({ ...order.driver, latitude: order.latitude, longitude: order.longitude })}>
           <User size={14} color={C.blue} />
           <Text style={s.driverInfoText}>
             {order.driver.firstName || order.driver.nom || "Driver"} • {order.driver.score_fiabilite || "100"}% Trust
@@ -250,9 +258,18 @@ export default function ClientOrdersScreen() {
         )}
         {/* Chat with Driver: from WAITING_FOR_MERCHANT (driver assigned) onwards */}
         {(order.status === "WAITING_FOR_MERCHANT" || order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
-          <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
+          <TouchableOpacity
+            style={[s.chatBtn, (unreadChatAll[order.id] || 0) > 0 && s.chatBtnUnread]}
+            onPress={() => {
+              dispatch(clearUnreadChat(order.id));
+              setChatOrderId(chatOrderId === order.id ? null : order.id);
+            }}
+          >
             <MessageCircle size={14} color="#FFF" />
-            <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>
+            <Text style={s.chatText}>
+              {chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}
+              {(unreadChatAll[order.id] || 0) > 0 ? ` 🔴 ${unreadChatAll[order.id]}` : ''}
+            </Text>
           </TouchableOpacity>
         )}
       </View>
@@ -417,6 +434,11 @@ export default function ClientOrdersScreen() {
                 </View>
                 <Text style={s.driverName}>{selectedDriver.firstName || selectedDriver.nom || "Driver"}</Text>
                 <Text style={s.driverPhone}>{selectedDriver.nom || "No phone"}</Text>
+                {selectedDriver.latitude && selectedDriver.longitude && (
+                  <Text style={{ fontSize: FONT.sm, color: C.textSecondary, marginTop: 4, marginBottom: 8, textAlign: 'center' }}>
+                    📍 Tracking Position: {selectedDriver.latitude.toFixed(4)}, {selectedDriver.longitude.toFixed(4)}
+                  </Text>
+                )}
                 <View style={s.driverStatsRow}>
                   <View style={s.driverStatItem}>
                     <Text style={s.driverStatValue}>{selectedDriver.score_fiabilite ?? 100}%</Text>
@@ -490,8 +512,9 @@ const s = StyleSheet.create({
   driverInfoText: { fontSize: FONT.sm, color: C.blue, fontWeight: FONT.weight.semibold, flex: 1 },
   driverInfoArrow: { fontSize: FONT.lg, color: C.blue, fontWeight: FONT.weight.bold },
   cancelBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.redLight, flex: 1, justifyContent: "center" },
-  cancelText: { color: C.red, fontWeight: FONT.weight.bold, fontSize: FONT.sm },
+  cancelText: { color: C.red, fontWeight: FONT.weight.bold, fontSize: FONT.lg },
   chatBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.blue, flex: 1, justifyContent: "center" },
+  chatBtnUnread: { backgroundColor: C.red },
   chatText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
   // Driver Modal
   modalOverlay: { flex: 1, backgroundColor: C.overlay, justifyContent: "center", padding: 24 },

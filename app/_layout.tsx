@@ -11,7 +11,7 @@
  * Does NOT work in Expo Go.
  */
 
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import React, { useEffect } from 'react';
 import { StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -32,6 +32,72 @@ registerBackgroundMessageHandler();
 // ── Inner component — has Redux context ──────────────────────────────────────
 function AppContent() {
   const currentUser = useSelector(selectCurrentUser);
+  const router = useRouter();
+
+  // Notifee Foreground Event listener for Notification Presses (Deep-linking)
+  useEffect(() => {
+    try {
+      const notifee = require('@notifee/react-native').default;
+      const { EventType } = require('@notifee/react-native');
+      
+      const unsubscribe = notifee.onForegroundEvent(({ type, detail }: any) => {
+        if (type === EventType.PRESS) {
+          const data = detail.notification?.data;
+          if (data && data.orderId) {
+            const role = store.getState().auth?.user?.role;
+            if (role === 'CLIENT') {
+              router.push({
+                pathname: '/(client)/orders',
+                params: { openChatOrderId: data.orderId, room: data.room || `${data.orderId}-client` }
+              });
+            } else if (role === 'MERCHANT') {
+              router.push({
+                pathname: '/(merchant)/orders',
+                params: { openChatOrderId: data.orderId }
+              });
+            } else if (role === 'DRIVER' || role === 'LIVREUR') {
+              router.push({
+                pathname: '/(driver)/opportunities',
+                params: { openChatOrderId: data.orderId, room: data.room || `${data.orderId}-client` }
+              });
+            }
+          }
+        }
+      });
+
+      // Handle App opened from a killed state via Notification press
+      notifee.getInitialNotification().then((initialNotification: any) => {
+        if (initialNotification) {
+          const data = initialNotification.notification?.data;
+          if (data && data.orderId) {
+            setTimeout(() => {
+              const role = store.getState().auth?.user?.role;
+              if (role === 'CLIENT') {
+                router.push({
+                  pathname: '/(client)/orders',
+                  params: { openChatOrderId: data.orderId, room: data.room || `${data.orderId}-client` }
+                });
+              } else if (role === 'MERCHANT') {
+                router.push({
+                  pathname: '/(merchant)/orders',
+                  params: { openChatOrderId: data.orderId }
+                });
+              } else if (role === 'DRIVER' || role === 'LIVREUR') {
+                router.push({
+                  pathname: '/(driver)/opportunities',
+                  params: { openChatOrderId: data.orderId, room: data.room || `${data.orderId}-client` }
+                });
+              }
+            }, 800);
+          }
+        }
+      });
+
+      return () => unsubscribe();
+    } catch (e) {
+      // Notifee not available
+    }
+  }, [router]);
 
   // Pass 1: create channels on first mount (no userId needed)
   useEffect(() => {

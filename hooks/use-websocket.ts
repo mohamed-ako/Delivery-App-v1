@@ -101,6 +101,7 @@ function initializeSocket(dispatch: any) {
             },
             MERCHANT: {
                 WAITING_FOR_MERCHANT: { title: 'Driver Accepted Order 🛵', body: 'A driver accepted — approve & start preparing.',              channelId: 'status-update' },
+                PREPARING:            { title: 'Driver Assigned 🛵',       body: 'A driver has claimed the order and is on their way.',          channelId: 'status-update' },
                 DELIVERED:            { title: 'Order Delivered ✅',       body: 'The order was delivered successfully.',                        channelId: 'status-update' },
                 CANCELLED:            { title: 'Order Cancelled ❌',       body: 'The order has been cancelled.',                               channelId: 'status-update' },
             },
@@ -155,7 +156,9 @@ function initializeSocket(dispatch: any) {
 
         // Extract orderId from room string (format: "orderId-client" or "orderId-merchant")
         const orderId = room?.split("-")[0] || room;
-        dispatch(addMessage({ orderId, message }));
+        const appState = store.getState();
+        const currentUserId = appState.auth?.user?.id;
+        dispatch(addMessage({ orderId, message, currentUserId }));
 
         // Show a local notification (Notifee) so the user sees it even in background
         // The component-level check (not on this chat screen) is handled by pushService

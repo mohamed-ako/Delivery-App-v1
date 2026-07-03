@@ -22,7 +22,7 @@
  * IN_DELIVERY → DELIVERED (driver delivers)
  * Any → CANCELLED
  */
-import { useRouter } from "expo-router";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { AlertCircle, ArrowLeft, CheckCircle, Clock, MapPin, MessageCircle, Search, ShoppingBag, XCircle } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -30,6 +30,7 @@ import {
     Alert,
     Animated,
     Easing,
+    Modal,
     SafeAreaView,
     ScrollView,
     StatusBar,
@@ -44,7 +45,7 @@ import { OrderChat } from '../../components/order-chat';
 import { C, FONT } from "../../constants/theme";
 import { useWebSocket } from '../../hooks/use-websocket';
 import { selectMerchantStore } from '../../src/store/merchantSlice';
-import { addNotification, cancelOrderThunk, fetchMerchantOrdersThunk, selectAllOrders, updateOrderStatus } from "../../src/store/orderSlice";
+import { addNotification, cancelOrderThunk, fetchMerchantOrdersThunk, selectAllOrders, updateOrderStatus, updateOrderStatusThunk, clearUnreadChat } from "../../src/store/orderSlice";
 import { DeliveryOrder, OrderDbStatus, RootState } from "../../src/store/store";
 
 const API_URL = "https://sip-splinter-velcro.ngrok-free.dev/api";
@@ -100,11 +101,24 @@ export default function MerchantOrdersScreen() {
   const merchantStore = useSelector(selectMerchantStore);
   const rawOrders = useSelector(selectAllOrders);
   const orderStatus = useSelector((state: RootState) => state.orderState?.status);
+  const unreadChatAll = useSelector((state: RootState) => state.orderState?.unreadChat || {});
   const [currentTime, setCurrentTime] = useState(Date.now());
+  const { openChatOrderId } = useLocalSearchParams<{ openChatOrderId?: string }>();
   const [chatOrderId, setChatOrderId] = useState<string | null>(null);
   const [refusingOrderId, setRefusingOrderId] = useState<string | null>(null);
   const [refuseReason, setRefuseReason] = useState("");
   const [viewingCancellationReason, setViewingCancellationReason] = useState<string | null>(null);
+  
+  const [clientModalVisible, setClientModalVisible] = useState(false);
+  const [selectedClient, setSelectedClient] = useState<any>(null);
+  const [driverModalVisible, setDriverModalVisible] = useState(false);
+  const [selectedDriver, setSelectedDriver] = useState<any>(null);
+
+  useEffect(() => {
+    if (openChatOrderId) {
+      setChatOrderId(openChatOrderId);
+    }
+  }, [openChatOrderId]);
 
   // Filter state
   const [activeSection, setActiveSection] = useState<"live" | "history">("live");
@@ -261,7 +275,8 @@ export default function MerchantOrdersScreen() {
   const handleReady = async (orderId: string) => {
     try {
       await dispatch(updateOrderStatus({ orderId, nextStatus: OrderDbStatus.READY_FOR_PICKUP }) as any);
-      Alert.alert("Ready 📦", "Order marked ready for pickup.");
+      setChatOrderId(orderId);
+      Alert.alert("Ready for Pickup", "Order marked ready. Chat with the driver is now open.");
     } catch { Alert.alert("Error", "Could not update order."); }
   };
 
@@ -335,7 +350,16 @@ export default function MerchantOrdersScreen() {
       {/* Header */}
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
         <View style={{ flex: 1 }}>
-          <Text style={s.customerName}>{order.customerName || "Customer"}</Text>
+          <TouchableOpacity onPress={() => {
+            setSelectedClient({
+              name: order.customerName,
+              phone: order.customerPhone,
+              trustScore: order.customerTrustScore,
+            });
+            setClientModalVisible(true);
+          }}>
+            <Text style={[s.customerName, { color: C.blue, textDecorationLine: 'underline' }]}>{order.customerName || "Customer"}</Text>
+          </TouchableOpacity>
           <Text style={s.orderId}>#{order.id?.slice(-6) || "000000"} • {order.customerPhone || ""}</Text>
           {/* Client Reliability Indicator - prominently displayed on kitchen order ticket */}
           {order.customerTrustScore !== undefined && (
@@ -346,6 +370,25 @@ export default function MerchantOrdersScreen() {
         </View>
         {renderStatusBadge(order.status)}
       </View>
+
+      {/* Driver Cross-Reference link if assigned */}
+      {order.driver && (
+        <TouchableOpacity
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10, padding: 8, backgroundColor: C.blueLight, borderRadius: C.radiusXs }}
+          onPress={() => {
+            setSelectedDriver({
+              ...order.driver,
+              latitude: order.latitude,
+              longitude: order.longitude
+            });
+            setDriverModalVisible(true);
+          }}
+        >
+          <Text style={{ fontSize: FONT.sm, color: C.blue, fontWeight: FONT.weight.bold }}>
+            🛵 Driver Profile: {order.driver.firstName || "Driver"} (Tap to Track)
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {/* Items */}
       {order.items?.slice(0, 5).map((item: any, i: number) => (
@@ -455,14 +498,23 @@ export default function MerchantOrdersScreen() {
           {order.status === OrderDbStatus.PREPARING && (
             <TouchableOpacity style={s.readyBtn} onPress={() => handleReady(order.id)}>
               <CheckCircle size={14} color="#FFF" />
-              <Text style={s.readyText}>Mark Ready</Text>
+              <Text style={s.readyText}>Ready for Pickup</Text>
             </TouchableOpacity>
           )}
           {/* TRI-PARTY CHAT: Merchant↔Driver from PREPARING onwards */}
           {(order.status === "PREPARING" || order.status === "READY_FOR_PICKUP" || order.status === "IN_DELIVERY") && (
-            <TouchableOpacity style={s.chatBtn} onPress={() => setChatOrderId(chatOrderId === order.id ? null : order.id)}>
+            <TouchableOpacity
+              style={[s.chatBtn, (unreadChatAll[order.id] || 0) > 0 && s.chatBtnUnread]}
+              onPress={() => {
+                dispatch(clearUnreadChat(order.id));
+                setChatOrderId(chatOrderId === order.id ? null : order.id);
+              }}
+            >
               <MessageCircle size={14} color="#FFF" />
-              <Text style={s.chatText}>{chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}</Text>
+              <Text style={s.chatText}>
+                {chatOrderId === order.id ? "Close Chat" : "Chat with Driver"}
+                {(unreadChatAll[order.id] || 0) > 0 ? ` 🔴 ${unreadChatAll[order.id]}` : ''}
+              </Text>
             </TouchableOpacity>
           )}
         </View>
@@ -485,6 +537,7 @@ export default function MerchantOrdersScreen() {
           currentUserRole="MERCHANT"
           otherUserName="Driver"
           otherUserRole="DRIVER"
+          otherUserId={order.driverId || order.driver?.id}
           onClose={() => setChatOrderId(null)}
           visible={chatOrderId === order.id}
           chatRoom={`${order.id}-merchant`}
@@ -713,6 +766,7 @@ const s = StyleSheet.create({
   readyBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.blue, flex: 1, justifyContent: "center" },
   readyText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
   chatBtn: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: C.radiusXs, backgroundColor: C.text, flex: 1, justifyContent: "center" },
+  chatBtnUnread: { backgroundColor: C.red },
   chatText: { color: "#FFF", fontWeight: FONT.weight.bold, fontSize: FONT.sm },
   // 60-Second Grace Period
   graceBadge: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, backgroundColor: C.amber, width: "100%", justifyContent: "center", marginBottom: 6 },

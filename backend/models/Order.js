@@ -61,6 +61,9 @@ const OrderSchema = new mongoose.Schema({
 
     // 🚩 Failed by Client Deals Engine
     markedAsFailedByClient: { type: Boolean, default: false },
+    pendingLiquidation: { type: Boolean, default: false },
+    liquidationPercentage: { type: Number, default: 0 },
+    liquidationApproved: { type: Boolean, default: false },
 
     // ❌ Cancellation Metadata
     cancellationReason: { type: String, default: null }
