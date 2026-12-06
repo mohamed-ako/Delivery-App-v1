@@ -29,7 +29,7 @@
 
 ## 📖 Overview
 
-**INoqta Delivery** is a multi-role, real-time on-demand delivery ecosystem built for local commerce (starting in Al Hoceima, Morocco). The platform unifies four core user journeys inside a single cross-platform mobile experience backed by a real-time Node.js + MongoDB + Socket.IO server:
+**Delivery** is a multi-role, real-time on-demand delivery ecosystem built for local commerce (starting in Al Hoceima, Morocco). The platform unifies four core user journeys inside a single cross-platform mobile experience backed by a real-time Node.js + MongoDB + Socket.IO server:
 
 1. **Customers (`CLIENT`):** Browse nearby restaurants and local grocery shops (*Hanout*), customize items with radio/checkbox option groups, claim discounted **Super Deals**, track orders live on OpenStreetMap, and chat with merchants or drivers.
 2. **Merchants & Shop Owners (`MERCHANT`):** Manage store profile, GPS coordinates, operating hours, dynamic menus/inventory, live order queues, failed-order liquidation deals, and direct customer/driver chat.
@@ -68,7 +68,7 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                        INoqta Mobile App (Expo / RN)                    │
+│                        Mobile App (Expo / RN)                    │
 │  ┌────────────────┐    ┌────────────────────┐    ┌───────────────────┐  │
 │  │  Client Views  │    │   Merchant Views   │    │   Driver Views    │  │
 │  └───────┬────────┘    └─────────┬──────────┘    └─────────┬─────────┘  │
@@ -140,8 +140,8 @@ DeliveryApp/
 ├── hooks/                        # Custom hooks (`use-websocket.ts`, etc.)
 ├── src/                          # Redux slices (`authSlice`, `merchantSlice`, `orderSlice`)
 ├── android/                      # Native Android Gradle project
-├── INoqta delivery.md            # Complete Partner & Merchant API Reference
-├── inoqta-delivery-simple.md     # Quick-start Partner API Cheat Sheet
+├── README.md            # Complete Partner & Merchant API Reference
+├── delivery-simple.md     # Quick-start Partner API Cheat Sheet
 └── package.json
 ```
 
@@ -159,8 +159,8 @@ DeliveryApp/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/your-username/inoqta-delivery.git
-cd inoqta-delivery
+git clone https://github.com/your-username/Delivery-App-v1
+cd /Delivery-App-v1
 ```
 
 ### 2. Start the Backend Server
@@ -174,7 +174,7 @@ Create a `.env` file inside `backend/`:
 
 ```env
 PORT=3000
-MONGODB_URI=mongodb://localhost:27017/inoqta_delivery
+MONGODB_URI=mongodb://localhost:27017//Delivery-App-v1
 JWT_SECRET=your_super_secret_jwt_key
 ```
 
@@ -245,8 +245,8 @@ adb install -r android\app\build\outputs\apk\release\app-arm64-v8a-release.apk
 
 Full partner documentation for external Shop Owner (*Hanout*) and Restaurant Owner integrations is available in this repository:
 
-* 📘 **[Complete Partner API Reference](./INoqta%20delivery.md)** — Detailed payloads, order state machine rules, option group schemas, and recipes.
-* ⚡ **[Simple API Cheat Sheet](./inoqta-delivery-simple.md)** — Quick-reference endpoint tables for rapid integration.
+* 📘 **[Complete Partner API Reference](.//Delivery-App-v1.md)** — Detailed payloads, order state machine rules, option group schemas, and recipes.
+* ⚡ **[Simple API Cheat Sheet](.//Delivery-App-simple.md)** — Quick-reference endpoint tables for rapid integration.
 
 ### Core Endpoints Overview
 
