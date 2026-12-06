@@ -1,6 +1,6 @@
 <div align="center">
 
-  <h1>🛵 INoqta Delivery</h1>
+  <h1>🛵 Delivery</h1>
   <p><strong>Full-Stack Hyperlocal Delivery & Quick-Commerce Platform</strong></p>
   <p>Connecting Customers, Local Shops (Hanout), Restaurants, and Drivers in Real Time.</p>
 
